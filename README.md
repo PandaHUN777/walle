@@ -139,6 +139,9 @@ Xcode and `xcodebuild` already keep DerivedData per folder. fastlane projects of
 - [ ] Refresh when the files change
 - [ ] Built-in colouring, with `delta` or `glow` when installed
 
+**Worktree setup.** Creating a worktree with `t` works, but its UI is rough.
+- [ ] Rework the worktree setup UI
+
 ## License
 
 Public domain ([The Unlicense](UNLICENSE)): use it for anything, no conditions.
