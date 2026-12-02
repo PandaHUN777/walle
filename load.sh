@@ -8,6 +8,6 @@ END {
         while (q > 1 && q != root) q = parent[q]
         if (q == root) { c += cpu[p]; m += mem[p] }
     }
-    if (m >= 1048576) printf "cpu %d%%  mem %.1fG\n", c, m / 1048576
-    else printf "cpu %d%%  mem %dM\n", c, m / 1024
+    if (m >= 1048576) printf "cpu %d%% mem %.1fG\n", c, m / 1048576
+    else printf "cpu %d%% mem %dM\n", c, m / 1024
 }'

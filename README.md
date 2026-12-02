@@ -23,7 +23,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
  / search     space mark      │
  tab filter   ? more          │
 ──────────────────────────────│
- walle  14:03:27 │ cpu 17%  mem 0.8G │ 1 Add dark mode
+ walle 14:03:27 │ cpu 17% mem 0.8G │ 1 Add dark mode
 ```
 
 Projects are headings, worktrees (`⑂`, with `✎2` uncommitted files) sit one level below, and their sessions one more. `●` marks a running session, `❯` the selected one. The selected session's details and the keys are at the bottom.
@@ -144,6 +144,12 @@ Xcode and `xcodebuild` already keep DerivedData per folder. fastlane projects of
 
 **Worktree setup.** Creating a worktree with `t` works, but its UI is rough.
 - [ ] Rework the worktree setup UI
+
+**Package layout.** walle is one ~1,700-line file; the planned features each add a few hundred lines.
+- [ ] Split it into a `src/walle/` package: `cli`, `sessions`, `worktrees`, `workspace` (tmux) and `tui`, with `tmux.conf` and `load.sh` in `data/`
+- [ ] `pyproject.toml` with the `walle` command and no dependencies, so it installs with `pipx` or `uv tool install` from GitHub
+- [ ] Move only, no behaviour changes, in one commit
+- [ ] `tests/` with pytest, starting with worktree create and clean
 
 ## License
 
