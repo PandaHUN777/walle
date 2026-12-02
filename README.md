@@ -76,9 +76,9 @@ walle --help                   # everything else: resume, trash, prune
 | Key | Does |
 |---|---|
 | `Shift ←` `Shift →` | switch between the list and Claude |
-| `Ctrl-A ↑` | scroll mode, half a screen up |
+| `Ctrl-A ↑` | scroll mode, 3 lines up |
 | `↑` `↓` / `u` `d` / `g` `G` | in scroll mode: 3 lines / half a screen / top or bottom |
-| `/` then `n` `N` | in scroll mode: search up as you type, then older / newer match |
+| `/` text `⏎`, then `n` `N` | in scroll mode: search up (it jumps as you type), then older / newer match |
 | `q` | leave scroll mode; it stays on at the bottom until then |
 | `Ctrl-A [` | hide or show the list |
 | `Ctrl-A z` | zoom the current pane |
