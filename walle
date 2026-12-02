@@ -1,0 +1,1720 @@
+#!/usr/bin/env -S python3 -I
+"""Run Claude Code in tmux and git worktrees; list, resume and trash Claude Code and Cursor CLI sessions.
+
+  walle                      open (or reattach) the workspace: the sessions list on the left, Claude on the right
+  walle sessions             the sessions list on its own, in this terminal
+  walle list [--json] [--agent claude|cursor] [--project TEXT]
+  walle resume ID [--print]
+  walle trash ID... [--yes]
+  walle prune [--empty] [--older-than 30d] [--project TEXT] [--agent A] [--yes]
+  walle new [TICKET|name [title...]] [--no-start]
+                             Claude in a worktree <repo>/.worktrees/<name> of the repo you're in
+                             (created if needed); without a name or outside git, Claude right here
+  walle clean NAME|PATH [--yes]
+                             remove a worktree with its DerivedData and sessions (to the Trash);
+                             its branch goes too if merged or gone upstream
+  walle sidebar              show or hide the list on the left of the current tmux window
+
+ID is `claude:<uuid>`, `cursor:<uuid>`, or a unique prefix of the uuid.
+Trashed sessions go to the macOS Trash, so they can be restored from Finder.
+
+Environment: WALLE_BRANCH_PREFIX (default "feature/"), WALLE_START (folder the workspace starts in,
+default the current one), WALLE_WIDTH (list width, default 20%), WALLE_DERIVED_DATA_ROOT (default
+Xcode's DerivedData location).
+"""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+CLAUDE = HOME / ".claude"
+CURSOR = HOME / ".cursor"
+CACHE = HOME / ".cache" / "walle" / "claude-index.json"
+CACHE_VERSION = 2
+CURRENT = os.environ.get("CLAUDE_CODE_SESSION_ID")
+# The list's width: a share of the window ("20%") or columns ("52"); a share never goes below 36 columns.
+SIDEBAR_WIDTH = os.environ.get("WALLE_WIDTH", "20%")
+SIDEBAR_MIN = 36
+TMUX_SESSION = "walle"
+TMUX_SOCKET = "walle"
+TMUX_CONF = Path(__file__).resolve().parent / "tmux.conf"
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+WORKTREE_PATTERNS = [
+    re.compile(r"^(?P<root>.+?)/\.claude/worktrees/(?P<wt>[^/]+)"),
+    re.compile(r"^(?P<root>.+?)/\.worktrees/(?P<wt>[^/]+)"),
+    re.compile(r"/\.cursor/worktrees/(?P<repo>[^/]+)/(?P<wt>[^/]+)"),
+]
+TICKET = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$", re.I)
+
+
+def where_of(cwd):
+    """(project, worktree name, repo root, worktree folder) for a session's cwd; the last three can be None."""
+    if not cwd:
+        return "?", None, None, None
+    for pattern in WORKTREE_PATTERNS:
+        m = pattern.search(cwd)
+        if m:
+            root = m.groupdict().get("root")
+            repo = m.groupdict().get("repo") or os.path.basename(root)
+            return repo, m.group("wt"), root, cwd[:m.end()]
+    return os.path.basename(cwd.rstrip("/")) or cwd, None, None, None
+
+
+def dir_size(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def clean_prompt(text):
+    text = re.sub(r"<(system-reminder|local-command-caveat|local-command-stdout|timestamp)>.*?</\1>", "", text, flags=re.S)
+    m = re.search(r"<command-name>(.*?)</command-name>", text, re.S)
+    if m:
+        args = re.search(r"<command-args>(.*?)</command-args>", text, re.S)
+        text = m.group(1) + (" " + args.group(1) if args and args.group(1).strip() else "")
+    text = re.sub(r"</?user_query>", "", text)
+    return " ".join(text.split())
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content):
+            return ""
+        return " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return ""
+
+
+# ---------- Claude ----------
+
+def parse_claude(path):
+    info = {"cwd": None, "branch": None, "firstPrompt": None, "aiTitle": None, "name": None, "custom": None,
+            "messages": 0, "costUSD": None, "startedAt": None}
+    with open(path, "rb") as f:
+        for raw in f:
+            try:
+                o = json.loads(raw)
+            except ValueError:
+                continue
+            t = o.get("type")
+            if t in ("user", "assistant"):
+                if o.get("isSidechain"):
+                    continue
+                info["cwd"] = info["cwd"] or o.get("cwd")
+                info["branch"] = o.get("gitBranch") or info["branch"]
+                info["startedAt"] = info["startedAt"] or o.get("timestamp")
+                if t == "user" and not o.get("isMeta"):
+                    text = clean_prompt(text_of((o.get("message") or {}).get("content")))
+                    if text:
+                        info["messages"] += 1
+                        info["firstPrompt"] = info["firstPrompt"] or text[:300]
+                elif t == "assistant":
+                    info["messages"] += 1
+            elif t == "ai-title":
+                info["aiTitle"] = o.get("aiTitle") or info["aiTitle"]
+            elif t == "agent-name":
+                info["name"] = o.get("agentName") or info["name"]
+            elif t == "custom-title":
+                info["custom"] = o.get("customTitle") or info["custom"]
+            elif t == "cost-state":
+                info["costUSD"] = o.get("totalCostUSD", info["costUSD"])
+            elif t == "attachment" and not info["cwd"]:
+                info["cwd"] = o.get("cwd")
+    return info
+
+
+def iso_ms(text):
+    from datetime import datetime
+    try:
+        return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
+    except (AttributeError, ValueError):
+        return None
+
+
+def claude_live():
+    """sessionId -> (status, pid, kind); status 'busy', 'idle', ... or 'exited' for finished background ones."""
+    try:
+        out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=20).stdout
+        rows = json.loads(out or "[]")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+    return {r["sessionId"]: (r.get("status") or "running", r.get("pid"), r.get("kind")) for r in rows if r.get("sessionId")}
+
+
+def claude_sessions():
+    try:
+        cache = json.loads(CACHE.read_text())
+        if cache.get("version") != CACHE_VERSION:
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    entries = cache.get("entries", {})
+    fresh = {}
+    live = claude_live()
+    sessions = []
+    for path in (CLAUDE / "projects").glob("*/*.jsonl"):
+        sid = path.stem
+        if not UUID.match(sid):
+            continue
+        st = path.stat()
+        key = f"{st.st_mtime_ns}:{st.st_size}"
+        hit = entries.get(str(path))
+        info = hit["info"] if hit and hit["key"] == key else parse_claude(path)
+        fresh[str(path)] = {"key": key, "info": info}
+        side = path.with_suffix("")
+        extra = [p for p in (side, CLAUDE / "file-history" / sid, CLAUDE / "session-env" / sid) if p.exists()]
+        project, worktree, root, wt_path = where_of(info["cwd"])
+        if not info["cwd"]:
+            # No folder in the transcript yet: Claude's folder name for the project still ends with it.
+            slug = path.parent.name
+            project = slug.rsplit("-Projects-", 1)[-1] if "-Projects-" in slug else slug.strip("-").rsplit("-", 1)[-1]
+        status, pid, kind = live.get(sid, (None, None, None))
+        sessions.append({
+            "agent": "claude", "id": sid, "ref": f"claude:{sid}",
+            "title": info.get("custom") or info["name"] or info["aiTitle"] or info["firstPrompt"] or "(no prompt)",
+            "firstPrompt": info["firstPrompt"], "cwd": info["cwd"], "project": project,
+            "worktree": worktree, "root": root, "worktreePath": wt_path, "branch": info["branch"],
+            "startedAt": iso_ms(info["startedAt"]) or int(getattr(st, "st_birthtime", st.st_mtime) * 1000),
+            "lastActivity": int(st.st_mtime * 1000), "sizeBytes": st.st_size + sum(dir_size(p) if p.is_dir() else p.stat().st_size for p in extra),
+            "messageCount": info["messages"], "costUSD": info["costUSD"],
+            "status": status, "pid": pid, "kind": kind, "isLive": status not in (None, "exited", "completed", "stopped", "done"),
+            "isCurrent": sid == CURRENT, "paths": [str(path)] + [str(p) for p in extra],
+        })
+    try:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE.write_text(json.dumps({"version": CACHE_VERSION, "entries": fresh}))
+    except OSError:
+        pass
+    return sessions
+
+
+# ---------- Cursor ----------
+
+def cursor_processes():
+    """List of (pid, args, cwd) for running Cursor agent CLI processes."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    procs = []
+    for line in out.splitlines():
+        pid, _, args = line.strip().partition(" ")
+        if "worker-server" in args:
+            continue
+        if "cursor-agent" in args or re.search(r"/\.local/(share/cursor-agent|bin/agent)\b", args):
+            cwd = None
+            try:
+                lsof = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True, text=True).stdout
+                cwd = next((l[1:] for l in lsof.splitlines() if l.startswith("n")), None)
+            except OSError:
+                pass
+            procs.append((pid, args, cwd))
+    return procs
+
+
+def cursor_name(store):
+    try:
+        con = sqlite3.connect(f"file:{store}?mode=ro&immutable=1", uri=True)
+        for (value,) in con.execute("select value from meta"):
+            raw = bytes.fromhex(value) if isinstance(value, str) else value
+            name = json.loads(raw).get("name")
+            if name and name != "New Agent":
+                return name
+    except (sqlite3.Error, ValueError, OSError):
+        pass
+    return None
+
+
+def cursor_sessions():
+    procs = cursor_processes()
+    sessions = []
+    for meta_path in (CURSOR / "chats").glob("*/*/meta.json"):
+        chat = meta_path.parent
+        cid = chat.name
+        try:
+            meta = json.loads(meta_path.read_text())
+        except (OSError, ValueError):
+            meta = {}
+        transcripts = [p for p in (CURSOR / "projects").glob(f"*/agent-transcripts/{cid}") if p.is_dir()]
+        first, count = None, 0
+        for t in transcripts:
+            for f in t.glob("*.jsonl"):
+                for raw in open(f, "rb"):
+                    try:
+                        o = json.loads(raw)
+                    except ValueError:
+                        continue
+                    count += 1
+                    if o.get("role") == "user" and not first:
+                        first = clean_prompt(text_of((o.get("message") or {}).get("content")))[:300] or None
+        cwd = meta.get("cwd")
+        updated = meta.get("updatedAtMs") or int(meta_path.stat().st_mtime * 1000)
+        is_live = any(cid in args or (cwd and pcwd == cwd and time.time() * 1000 - updated < 600_000)
+                      for _, args, pcwd in procs)
+        project, worktree, root, wt_path = where_of(cwd)
+        sessions.append({
+            "agent": "cursor", "id": cid, "ref": f"cursor:{cid}",
+            "title": cursor_name(chat / "store.db") or first or "(no prompt)",
+            "firstPrompt": first, "cwd": cwd, "project": project, "worktree": worktree,
+            "root": root, "worktreePath": wt_path, "branch": None,
+            "startedAt": meta.get("createdAtMs") or updated,
+            "lastActivity": updated, "sizeBytes": dir_size(chat) + sum(dir_size(t) for t in transcripts),
+            "messageCount": count, "costUSD": None, "status": "running" if is_live else None, "pid": None, "kind": None,
+            "isLive": is_live, "isCurrent": False, "paths": [str(chat)] + [str(t) for t in transcripts],
+        })
+    return sessions
+
+
+# ---------- commands ----------
+
+def all_sessions(agent=None, project=None):
+    sessions = []
+    if agent in (None, "claude"):
+        sessions += claude_sessions()
+    if agent in (None, "cursor"):
+        sessions += cursor_sessions()
+    if project:
+        p = project.lower()
+        sessions = [s for s in sessions if p in (s["project"] or "").lower() or p in (s["cwd"] or "").lower()]
+    return sorted(sessions, key=lambda s: s["lastActivity"], reverse=True)
+
+
+def find(sessions, ref):
+    agent, _, sid = ref.rpartition(":")
+    hits = [s for s in sessions if s["id"].startswith(sid) and (not agent or s["agent"] == agent)]
+    if len(hits) != 1:
+        raise SystemExit(f"walle: {'no' if not hits else 'more than one'} session matches {ref!r}")
+    return hits[0]
+
+
+def age(ms):
+    s = max(0, time.time() - ms / 1000)
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= n:
+            return f"{int(s // n)}{unit}"
+    return "now"
+
+
+def size(n):
+    for unit in ("B", "K", "M", "G"):
+        if n < 1024:
+            return f"{n:.0f}{unit}"
+        n /= 1024
+    return f"{n:.0f}T"
+
+
+def resume_command(s):
+    if s["agent"] == "claude":
+        cmd = f"claude --resume {s['id']}"
+    else:
+        cmd = f"cursor-agent --resume {s['id']}"
+    cwd = s["cwd"] if s["cwd"] and os.path.isdir(s["cwd"]) else None
+    return (f"cd {sh_quote(cwd)} && {cmd}" if cwd else cmd), cwd
+
+
+def sh_quote(p):
+    return "'" + p.replace("'", "'\\''") + "'"
+
+
+def cmd_resume(s, print_only=False, quiet=False):
+    command, cwd = resume_command(s)
+    if s["cwd"] and not cwd and not quiet:
+        print(f"note: {s['cwd']} no longer exists; resuming from your home folder", file=sys.stderr)
+    if print_only:
+        print(command)
+        return
+    script = 'tell application "Terminal"\nactivate\ndo script "{}"\nend tell'.format(command.replace("\\", "\\\\").replace('"', '\\"'))
+    subprocess.run(["osascript", "-e", script], check=True, capture_output=True)
+    if not quiet:
+        print(f"Opened a Terminal window: {command}")
+
+
+def trash(sessions, yes=False):
+    blocked = [s for s in sessions if s["isLive"] or s["isCurrent"]]
+    for s in blocked:
+        print(f"skip  {s['ref']}  ({'this session' if s['isCurrent'] else 'still running'}): {s['title'][:60]}")
+    todo = [s for s in sessions if s not in blocked]
+    if not todo:
+        return 0
+    for s in todo:
+        print(f"trash {s['ref']}  {s['project']}  {age(s['lastActivity'])}  {size(s['sizeBytes'])}  {s['title'][:60]}")
+    if not yes and input(f"Move {len(todo)} session(s) to the Trash? [y/N] ").strip().lower() != "y":
+        print("Nothing trashed.")
+        return 0
+    done, errors = move_to_trash(todo)
+    for e in errors:
+        print(e)
+    print(f"Moved {done} session(s) to the Trash.")
+    return done
+
+
+def move_to_trash(todo):
+    """Trash sessions that are neither live nor current; returns (count, error lines)."""
+    done, errors = 0, []
+    for s in todo:
+        if s["isLive"] or s["isCurrent"]:
+            continue
+        if s["agent"] == "claude" and s["status"]:
+            # A finished background session: let Claude Code drop it from its list and remove its worktree safely.
+            r = subprocess.run(["claude", "rm", s["id"]], capture_output=True, text=True)
+            if r.returncode != 0:
+                errors.append(f"kept {s['ref']}: claude rm refused: {(r.stderr or r.stdout).strip()[:200]}")
+                continue
+        paths = [p for p in s["paths"] if os.path.exists(p)]
+        r = subprocess.run(["/usr/bin/trash", *paths], capture_output=True, text=True)
+        if r.returncode == 0:
+            done += 1
+        else:
+            errors.append(f"error {s['ref']}: {(r.stderr or r.stdout).strip()[:200]}")
+    return done, errors
+
+
+def parse_duration(text):
+    m = re.fullmatch(r"(\d+)([dhw])", text)
+    if not m:
+        raise SystemExit("walle: --older-than takes e.g. 30d, 12h or 2w")
+    return int(m.group(1)) * {"h": 3600, "d": 86400, "w": 604800}[m.group(2)]
+
+
+def project_roots(sessions):
+    """project -> folder of its main checkout, where one is known from the sessions."""
+    roots = {}
+    for s in sessions:
+        if s.get("root"):
+            roots.setdefault(s["project"], s["root"])
+    for s in sessions:
+        cwd = s.get("cwd")
+        if not s.get("worktreePath") and cwd and s["project"] not in roots and os.path.isdir(os.path.join(cwd, ".git")):
+            roots[s["project"]] = cwd
+    return roots
+
+
+def listed_worktrees(roots):
+    """project -> [(name, folder)] of every <root>/.worktrees/<name>, sessions or not."""
+    out = {}
+    for project, root in roots.items():
+        d = Path(root) / ".worktrees"
+        try:
+            out[project] = [(p.name, str(p)) for p in sorted(d.iterdir()) if p.is_dir()]
+        except OSError:
+            pass
+    return out
+
+
+def tree(sessions, roots, worktrees):
+    """Rows of the list: a project, its main-checkout sessions, then each worktree followed by its sessions."""
+    projects = {}
+    for s in sessions:
+        p = projects.setdefault(s["project"] or "?", {"main": [], "wts": {}})
+        if s.get("worktreePath"):
+            p["wts"].setdefault(s["worktreePath"], {"name": s["worktree"], "root": s.get("root"), "sessions": []})["sessions"].append(s)
+        else:
+            p["main"].append(s)
+    for project, listed in worktrees.items():
+        if project in projects:
+            for name, path in listed:
+                projects[project]["wts"].setdefault(path, {"name": name, "root": roots.get(project), "sessions": []})
+    order = lambda x: (x["title"].lower(), -x["startedAt"])
+    rows = []
+    for project in sorted(projects, key=str.lower):
+        p = projects[project]
+        root = roots.get(project)
+        total = len(p["main"]) + sum(len(w["sessions"]) for w in p["wts"].values())
+        rows.append({"row": "project", "ref": f"project:{project}", "project": project, "title": project, "root": root,
+                     "cwd": root or next((s["cwd"] for s in p["main"] if s["cwd"]), None), "count": total})
+        for s in sorted(p["main"], key=order):
+            s["row"], s["depth"] = "session", 0
+            rows.append(s)
+        for path, w in sorted(p["wts"].items(), key=lambda kv: kv[1]["name"].lower()):
+            rows.append({"row": "worktree", "ref": f"worktree:{path}", "project": project, "title": w["name"],
+                         "worktree": w["name"], "cwd": path, "root": w["root"] or root, "count": len(w["sessions"])})
+            for s in sorted(w["sessions"], key=order):
+                s["row"], s["depth"] = "session", 1
+                rows.append(s)
+    return rows
+
+
+def table(sessions, empty_worktrees=True):
+    roots = project_roots(sessions)
+    for r in tree(sessions, roots, listed_worktrees(roots) if empty_worktrees else {}):
+        if r["row"] == "project":
+            print(f"\n\033[1m{r['title']}\033[0m")
+        elif r["row"] == "worktree":
+            print(f"    ⑂ {r['title']}" + ("" if r["count"] else "  (no sessions)"))
+        else:
+            mark = "●" if r["isLive"] else " "
+            cost = f" ${r['costUSD']:.2f}" if r.get("costUSD") else ""
+            pad = "  " * r["depth"]
+            print(f"  {pad}{mark} {r['agent']:<6} {age(r['lastActivity']):>4} {size(r['sizeBytes']):>5}{cost}  {r['title'][:70]}")
+
+
+# ---------- worktrees ----------
+
+class WalleError(Exception):
+    pass
+
+
+def git(cwd, *args, timeout=120):
+    try:
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"git {args[0]} timed out")
+
+
+def repo_root(path):
+    """Main checkout of the repo that path is in (from a worktree too), or None outside git."""
+    if not path or not os.path.isdir(path):
+        return None
+    r = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10)
+    common = Path(r.stdout.strip()) if r.returncode == 0 else None
+    return str(common.parent) if common and common.name == ".git" else None
+
+
+def is_xcode(folder):
+    return any(Path(folder).glob("*.xcworkspace")) or any(Path(folder).glob("*.xcodeproj"))
+
+
+def derived_data_root():
+    if os.environ.get("WALLE_DERIVED_DATA_ROOT"):
+        return Path(os.environ["WALLE_DERIVED_DATA_ROOT"]).expanduser()
+    try:
+        r = subprocess.run(["defaults", "read", "com.apple.dt.Xcode", "IDECustomDerivedDataLocation"],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            return Path(r.stdout.strip()).expanduser()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return HOME / "Library" / "Developer" / "Xcode" / "DerivedData"
+
+
+def walle_derived_data(root, name):
+    """The DerivedData folder walle points fastlane at for worktree `name` of `root`."""
+    return derived_data_root() / f"walle-{Path(root).name}-{name}"
+
+
+def inside(path, folder):
+    if not path or not folder:
+        return False
+    for a, b in ((path, folder), (os.path.realpath(path), os.path.realpath(folder))):
+        b = b.rstrip("/")
+        if a == b or a.startswith(b + "/"):
+            return True
+    return False
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].rstrip("-")
+
+
+def parse_spec(spec):
+    """"ABC-123 login screen" or "try new parser" -> folder name, ticket, branch name without prefix, session name."""
+    words = spec.split()
+    if not words:
+        return None
+    if TICKET.match(words[0]):
+        ticket, title = words[0].upper(), slug(" ".join(words[1:]))
+        return {"name": ticket, "ticket": ticket, "branch": f"{ticket}-{title}" if title else ticket,
+                "label": " ".join([ticket] + words[1:])}
+    name = slug(spec)
+    if not name:
+        return None
+    return {"name": name, "ticket": None, "branch": name, "label": " ".join(words)}
+
+
+def add_exclude(root, line):
+    """Ignore `line` in this clone only (.git/info/exclude is shared by all its worktrees, never committed)."""
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    path = Path(common) / "info" / "exclude"
+    text = path.read_text() if path.exists() else ""
+    if line not in text.splitlines():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + ("\n" if text and not text.endswith("\n") else "") + line + "\n")
+
+
+def find_branch(root, spec, notes):
+    """`git worktree add` arguments after the folder: an existing branch, origin's, or a new one."""
+    branches = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split()
+    prefix = os.environ.get("WALLE_BRANCH_PREFIX", "feature/")
+    if spec["ticket"]:
+        hit = re.compile(rf"(?<![A-Za-z0-9]){re.escape(spec['ticket'])}(?!\d)", re.I)
+        match = lambda b: bool(hit.search(b))
+    else:
+        match = lambda b: b in (spec["branch"], prefix + spec["branch"])
+    local = [b for b in branches if match(b)]
+    if local:
+        notes.append(f"Branch {local[0]} (it already existed).")
+        return [local[0]]
+    has_origin = "origin" in git(root, "remote").stdout.split()
+    if has_origin:
+        r = git(root, "fetch", "-q", "--prune", "origin", timeout=60)
+        if r.returncode:
+            notes.append("Couldn't fetch origin; the branch starts from what's here.")
+        remote = [b for b in git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin").stdout.split()
+                  if b != "origin/HEAD" and b != "origin" and match(b.split("/", 1)[1])]
+        if remote:
+            name = remote[0].split("/", 1)[1]
+            notes.append(f"Branch {name}, tracking {remote[0]}.")
+            return ["--track", "-b", name, remote[0]]
+    base = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip() if has_origin else ""
+    name = prefix + spec["branch"]
+    notes.append(f"New branch {name} from {base or 'HEAD'}.")
+    return ["--no-track", "-b", name, base or "HEAD"]
+
+
+def copy_local_files(root, wt):
+    """Bring over the gitignored files a worktree needs: Claude's local settings and whatever .worktreeinclude lists."""
+    wanted = [".claude/settings.local.json"]
+    include = Path(root) / ".worktreeinclude"
+    if include.is_file():
+        r = git(root, "ls-files", "--others", "--ignored", f"--exclude-from={include}")
+        wanted += r.stdout.splitlines()
+    copied = 0
+    for rel in dict.fromkeys(wanted):
+        src, dst = Path(root) / rel, Path(wt) / rel
+        if src.is_file() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            copied += 1
+    return copied
+
+
+def set_derived_data(root, wt, name):
+    """Point fastlane (its env vars win over the Scanfile) and Claude's builds at this worktree's own DerivedData."""
+    path = str(walle_derived_data(root, name))
+    settings = Path(wt) / ".claude" / "settings.local.json"
+    try:
+        data = json.loads(settings.read_text()) if settings.exists() else {}
+    except ValueError:
+        raise WalleError(f"{settings} isn't valid JSON; DerivedData wasn't set up")
+    data.setdefault("env", {}).update({"SCAN_DERIVED_DATA_PATH": path, "GYM_DERIVED_DATA_PATH": path, "WALLE_DERIVED_DATA": path})
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    if git(wt, "check-ignore", "-q", ".claude/settings.local.json").returncode != 0:
+        add_exclude(root, "/.claude/settings.local.json")
+    return path
+
+
+def create_worktree(root, text):
+    """Make (or reuse) <root>/.worktrees/<name>; returns (folder, session name, notes)."""
+    spec = parse_spec(text)
+    if not spec:
+        raise WalleError("Give a ticket (ABC-123 [title]) or a name.")
+    wt = Path(root) / ".worktrees" / spec["name"]
+    if wt.is_dir():
+        return str(wt), spec["label"], [f"Reusing .worktrees/{spec['name']}."]
+    notes = []
+    add_exclude(root, "/.worktrees/")
+    args = find_branch(root, spec, notes)
+    r = git(root, "worktree", "add", *args[:-1], str(wt), args[-1]) if len(args) > 1 else git(root, "worktree", "add", str(wt), args[0])
+    if r.returncode:
+        raise WalleError("git worktree add failed: " + (r.stderr or r.stdout).strip().splitlines()[-1][:200])
+    if copy_local_files(root, wt):
+        notes.append("Copied the local settings.")
+    if is_xcode(wt):
+        notes.append(f"DerivedData: {set_derived_data(root, wt, spec['name']).replace(str(HOME), '~')}.")
+    return str(wt), spec["label"], notes
+
+
+def branch_merged(root, branch):
+    """Why `branch` can go ("merged into origin/develop", "gone upstream"), or None to keep it."""
+    if not branch:
+        return None
+    track = git(root, "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}").stdout.strip()
+    if track == "[gone]":
+        return "gone upstream"
+    default = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+    if default and git(root, "merge-base", "--is-ancestor", branch, default).returncode == 0:
+        return f"merged into {default}"
+    return None
+
+
+def xcode_derived_data_in(wt):
+    """DerivedData folders Xcode made for workspaces inside wt (each records its WorkspacePath)."""
+    import plistlib
+    found = []
+    for plist in derived_data_root().glob("*/info.plist"):
+        try:
+            workspace = plistlib.loads(plist.read_bytes()).get("WorkspacePath", "")
+        except Exception:
+            continue
+        if inside(workspace, wt):
+            found.append(plist.parent)
+    return found
+
+
+def du(paths):
+    total = 0
+    for p in paths:
+        try:
+            out = subprocess.run(["du", "-sk", str(p)], capture_output=True, text=True, timeout=120).stdout
+            total += int(out.split()[0]) * 1024
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            pass
+    return total
+
+
+def cleanup_plan(folder, sessions):
+    """What removing the worktree at folder takes, or WalleError saying why it can't go."""
+    if not folder or not os.path.isdir(folder):
+        raise WalleError(f"No worktree at {folder}.")
+    r = git(folder, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel")
+    if r.returncode:
+        raise WalleError(f"{folder} isn't in a git repo.")
+    git_dir, common, wt = r.stdout.splitlines()[:3]
+    if git_dir == common:
+        raise WalleError("That's the main checkout, not a worktree.")
+    root = str(Path(common).parent)
+    name = Path(wt).name
+    mine = [s for s in sessions if inside(s.get("cwd"), wt)]
+    running = [s for s in mine if s["isLive"] or s["isCurrent"]]
+    if running:
+        raise WalleError(f"{len(running)} session(s) still run in {name}; close them first (x).")
+    g = git_state(wt, timeout=60)
+    if g is None:
+        raise WalleError(f"Couldn't read git status in {name}.")
+    dirty = [f"{g[k]} {k}" for k in ("conflicts", "staged", "modified", "deleted", "untracked") if g[k]]
+    if dirty:
+        raise WalleError(f"{name} has uncommitted changes ({', '.join(dirty)}); commit or stash them first.")
+    branch = None if g["branch"].startswith("detached") else g["branch"]
+    if branch and g["upstream"]:
+        git(root, "fetch", "-q", "--prune", "origin", timeout=60)
+    why = branch_merged(root, branch)
+    caches = xcode_derived_data_in(wt)
+    own = walle_derived_data(root, name)
+    if own.is_dir() and own not in caches:
+        caches.append(own)
+    parts = ["folder"]
+    if caches:
+        parts.append(f"DerivedData {size(du(caches))}" + (f" ({len(caches)})" if len(caches) > 1 else ""))
+    if mine:
+        parts.append(f"{len(mine)} session(s) to the Trash")
+    if branch:
+        parts.append(f"branch deleted ({why})" if why else "branch kept (not merged)")
+    return {"root": root, "wt": wt, "name": name, "branch": branch, "delete_branch": bool(why),
+            "caches": caches, "sessions": mine, "summary": f"Remove {name}: " + ", ".join(parts) + "?"}
+
+
+def do_cleanup(plan):
+    """Remove the worktree first (it's what can still refuse), then its caches, sessions and maybe its branch."""
+    r = git(plan["root"], "worktree", "remove", plan["wt"])
+    if r.returncode:
+        raise WalleError("git worktree remove refused: " + (r.stderr or r.stdout).strip()[:200])
+    git(plan["root"], "worktree", "prune")
+    done = [f"Removed {plan['name']}"]
+    for c in plan["caches"]:
+        shutil.rmtree(c, ignore_errors=True)
+    if plan["caches"]:
+        done.append("its DerivedData")
+    if plan["sessions"]:
+        n, errors = move_to_trash(plan["sessions"])
+        done.append(f"{n} session(s) to the Trash")
+        for p in {os.path.dirname(x) for s in plan["sessions"] for x in s["paths"] if x.endswith(".jsonl")}:
+            try:
+                os.rmdir(p)
+            except OSError:
+                pass
+        if errors:
+            done.append(errors[0])
+    if plan["branch"]:
+        if plan["delete_branch"]:
+            r = git(plan["root"], "branch", "-D", plan["branch"])
+            done.append(f"branch {plan['branch']} deleted" if r.returncode == 0 else f"branch {plan['branch']} kept ({r.stderr.strip()[:80]})")
+        else:
+            done.append(f"branch {plan['branch']} kept")
+    return ", ".join(done) + "."
+
+
+# ---------- tmux ----------
+
+def in_tmux():
+    """True inside walle's own tmux server, not just any tmux."""
+    socket = os.environ.get("TMUX", "").split(",")[0]
+    return bool(socket) and os.path.basename(socket) == TMUX_SOCKET and shutil.which("tmux") is not None
+
+
+def my_pane():
+    return os.environ.get("TMUX_PANE") if in_tmux() else None
+
+
+def tmux_env():
+    # Claude Code's own variables would make every Claude started in tmux a "child" that saves no transcript.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("TMUX", "TMUX_PANE")}
+    env["WALLE_BIN"] = str(Path(__file__).resolve())
+    return env
+
+
+def tmux_argv(*args):
+    return ["tmux", "-L", TMUX_SOCKET, *(["-f", str(TMUX_CONF)] if TMUX_CONF.is_file() else []), *args]
+
+
+def tmux(*args):
+    return subprocess.run(tmux_argv(*args), capture_output=True, text=True, env=tmux_env())
+
+
+def self_command():
+    return shlex.join([str(Path(__file__).resolve()), "sessions"])
+
+
+def parent_pid(pid):
+    r = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def tmux_panes():
+    fmt = "#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_width}\t#{@agent_session}\t#{@agents_role}"
+    rows = []
+    for line in tmux("list-panes", "-a", "-F", fmt).stdout.splitlines():
+        pane, window, pid, width, ref, role = (line.split("\t") + [""] * 6)[:6]
+        rows.append({"pane": pane, "window": window, "pid": pid, "width": int(width or 0), "ref": ref, "role": role})
+    return rows
+
+
+def sync_window_names(sessions):
+    """Name every tmux window after the session it holds; panes move between windows when swapped."""
+    titles = {x["ref"]: x["title"] for x in sessions}
+    fmt = "#{window_id}\t#{pane_id}\t#{@agent_session}\t#{@agents_role}\t#{pane_current_command}\t#{window_name}\t#{pane_pid}"
+    rows = [(line.split("\t") + [""] * 7)[:7]
+            for line in tmux("list-panes", "-s", "-t", my_pane() or f"={TMUX_SESSION}:", "-F", fmt).stdout.splitlines()]
+    if any(not ref and role != "sidebar" for _, _, ref, role, *_ in rows):
+        by_pid = {}
+        for x in sessions:
+            if x.get("isLive") and x.get("pid"):
+                by_pid[str(x["pid"])] = by_pid[parent_pid(x["pid"])] = x["ref"]
+        rows = [(w, p, ref or by_pid.get(pid, ""), role, c, n, pid) for w, p, ref, role, c, n, pid in rows]
+    windows = {}
+    for window, pane, ref, role, command, name, _ in rows:
+        windows.setdefault(window, {"name": name, "panes": []})["panes"].append((ref, role, command))
+    for window, w in windows.items():
+        held = [p for p in w["panes"] if p[1] != "sidebar"]
+        if not held:
+            want = "walle"
+        else:
+            ref, _, command = held[0]
+            want = titles.get(ref) or ("shell" if command in ("zsh", "bash", "sh", "fish") else command or "shell")
+        want = want[:30]
+        if want != w["name"]:
+            tmux("rename-window", "-t", window, want)
+
+
+def pane_signature():
+    """Cheap fingerprint of this tmux session's panes; changes when one opens, closes, moves or restarts."""
+    fmt = "#{pane_id} #{window_id} #{pane_pid} #{@agent_session}"
+    return tmux("list-panes", "-s", "-t", my_pane() or f"={TMUX_SESSION}:", "-F", fmt).stdout
+
+
+def find_pane(s, panes):
+    pane = next((p["pane"] for p in panes if p["ref"] == s["ref"]), None)
+    if pane is None and s.get("pid"):
+        # Started outside the list (another pane, `walle new`): find its pane by process.
+        pids = {str(s["pid"]), parent_pid(s["pid"])}
+        pane = next((p["pane"] for p in panes if p["pid"] in pids), None)
+    return pane
+
+
+def close_session(s):
+    """Stop a running session; its conversation stays and can be resumed. Returns a message."""
+    if in_tmux():
+        panes = tmux_panes()
+        pane = find_pane(s, panes)
+        if pane:
+            me = my_pane()
+            my_window = next((p["window"] for p in panes if p["pane"] == me), None)
+            if next((p["window"] for p in panes if p["pane"] == pane), None) == my_window:
+                # Shown beside the list: put a shell in its place so the layout stays.
+                tmux("respawn-pane", "-k", "-t", pane, os.environ.get("SHELL", "/bin/zsh"))
+                tmux("set-option", "-p", "-u", "-t", pane, "@agent_session")
+            else:
+                tmux("kill-pane", "-t", pane)
+            return f"Closed “{s['title'][:40]}”."
+    if s["agent"] == "claude" and s.get("kind") == "background":
+        r = subprocess.run(["claude", "stop", s["id"]], capture_output=True, text=True)
+        return f"Stopped “{s['title'][:40]}”." if r.returncode == 0 else f"claude stop failed: {(r.stderr or r.stdout).strip()[:120]}"
+    if s.get("pid"):
+        import signal
+        try:
+            os.kill(int(s["pid"]), signal.SIGHUP)
+            return f"Closed “{s['title'][:40]}” (it ran in another terminal window)."
+        except (OSError, ValueError) as e:
+            return f"Couldn't close it: {e}"
+    return "Couldn't find where that session runs."
+
+
+def tmux_open(s, new=False, shell=False, cwd=None, label=None):
+    """Show session s in the pane right of the list; new=True starts Claude in its folder, shell=True a shell there.
+    cwd and label override the folder and name the new Claude session (`claude -n`)."""
+    me = my_pane()
+    panes = tmux_panes()
+    my_window = next((p["window"] for p in panes if p["pane"] == me), None)
+    others = [p for p in panes if p["window"] == my_window and p["pane"] != me]
+    main = max(others, key=lambda p: p["width"])["pane"] if others else None
+    cwd = cwd or (s["cwd"] if s and s.get("cwd") and os.path.isdir(s["cwd"]) else str(HOME))
+    existing = None if new or shell else find_pane(s, panes)
+    if existing is None and shell:
+        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", "shell", "-c", cwd)
+        existing = r.stdout.strip()
+        if not existing:
+            return f"tmux couldn't start a shell: {r.stderr.strip()[:150]}"
+    if existing is None:
+        if new:
+            argv, name = (["claude", "-n", label], label) if label else (["claude"], f"new: {s['project']}")
+        elif s["agent"] == "claude" and s.get("kind") == "background" and s["isLive"]:
+            # Already running in Claude's background service: connect to it instead of starting a copy.
+            argv, name = ["claude", "attach", s["id"]], s["title"]
+        elif s["agent"] == "claude":
+            argv, name = ["claude", "--resume", s["id"]], s["title"]
+        else:
+            argv, name = ["cursor-agent", "--resume", s["id"]], s["title"]
+        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(argv))
+        existing = r.stdout.strip()
+        if not existing:
+            return f"tmux couldn't start it: {r.stderr.strip()[:150]}"
+    if existing == me:
+        return "That's this pane."
+    if not new and not shell:
+        tmux("set-option", "-p", "-t", existing, "@agent_session", s["ref"])
+    if main is None:
+        tmux("join-pane", "-h", "-s", existing, "-t", me)
+        tmux("resize-pane", "-t", me, "-x", str(side_width(my_window)))
+    elif existing != main:
+        tmux("swap-pane", "-d", "-s", existing, "-t", main)
+    tmux("select-pane", "-t", existing)
+    return ""
+
+
+def side_width(window):
+    if not SIDEBAR_WIDTH.endswith("%"):
+        return int(SIDEBAR_WIDTH)
+    total = int(tmux("display-message", "-p", "-t", window, "#{window_width}").stdout.strip() or 200)
+    return max(SIDEBAR_MIN, round(total * float(SIDEBAR_WIDTH[:-1]) / 100))
+
+
+def ensure_sidebar(window):
+    """Put the list on the left of `window` (moving it if it's elsewhere) and focus it."""
+    panes = tmux_panes()
+    sidebar = next((p for p in panes if p["role"] == "sidebar"), None)
+    if sidebar and sidebar["window"] == window:
+        tmux("select-pane", "-t", sidebar["pane"])
+        return
+    left = next((p["pane"] for p in panes if p["window"] == window), None)
+    if sidebar:
+        tmux("join-pane", "-h", "-b", "-f", "-l", str(side_width(window)), "-s", sidebar["pane"], "-t", left)
+        tmux("select-pane", "-t", sidebar["pane"])
+        return
+    r = tmux("split-window", "-h", "-b", "-f", "-l", str(side_width(window)), "-t", left, "-c", str(HOME),
+             "-P", "-F", "#{pane_id}", self_command())
+    pane = r.stdout.strip()
+    tmux("set-option", "-p", "-t", pane, "@agents_role", "sidebar")
+    tmux("set-option", "-p", "-t", pane, "remain-on-exit", "off")
+    tmux("select-pane", "-t", pane)
+
+
+def cmd_tmux():
+    if not shutil.which("tmux"):
+        raise SystemExit("walle: tmux isn't installed (brew install tmux)")
+    if tmux("has-session", "-t", f"={TMUX_SESSION}").returncode != 0:
+        start = Path(os.environ.get("WALLE_START") or os.getcwd()).expanduser()
+        cols, rows = shutil.get_terminal_size((200, 50))
+        tmux("new-session", "-d", "-s", TMUX_SESSION, "-n", "walle", "-x", str(cols), "-y", str(rows),
+             "-c", str(start if start.is_dir() else HOME))
+    window = tmux("display-message", "-p", "-t", f"={TMUX_SESSION}:", "#{window_id}").stdout.strip()
+    ensure_sidebar(window)
+    if in_tmux():
+        os.execvpe("tmux", tmux_argv("switch-client", "-t", f"={TMUX_SESSION}"), tmux_env())
+    os.execvpe("tmux", tmux_argv("attach-session", "-t", f"={TMUX_SESSION}"), tmux_env())
+
+
+def cmd_fit():
+    """Give every sessions list its width back after the terminal window was resized."""
+    for p in tmux_panes():
+        if p["role"] == "sidebar" and p["width"] != side_width(p["window"]):
+            tmux("resize-pane", "-t", p["pane"], "-x", str(side_width(p["window"])))
+
+
+def cmd_sidebar(window=None):
+    """Show the list on the left of the window, or hide it if it's already there."""
+    if not window and not in_tmux():
+        raise SystemExit("walle: sidebar only works inside the workspace; run `walle`")
+    window = window or tmux("display-message", "-p", "#{window_id}").stdout.strip()
+    sidebar = next((p for p in tmux_panes() if p["role"] == "sidebar"), None)
+    if sidebar and sidebar["window"] == window and len([p for p in tmux_panes() if p["window"] == window]) > 1:
+        tmux("kill-pane", "-t", sidebar["pane"])
+    else:
+        ensure_sidebar(window)
+
+
+BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x", "close"), ("del", "delete"),
+       ("/", "search"), ("space", "mark"), ("tab", "filter"), ("?", "more")]
+HELP = [
+    ("↑ ↓  j k", "move"),
+    ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
+    ("n", "new Claude in that folder"),
+    ("t", "new worktree in that repo (ticket or name, then title), Claude in it"),
+    ("s", "shell in that folder: cd anywhere, then run claude"),
+    ("x", "close a running session"),
+    ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions"),
+    ("space", "mark; ⌫ deletes all marked"),
+    ("e", "mark empty sessions"),
+    ("/", "search"),
+    ("tab", "all / claude / cursor"),
+    ("w", "open in a Terminal window"),
+    ("r", "refresh now"),
+    ("", ""),
+    ("⇧← ⇧→", "list <-> Claude"),
+    ("^A space", "last pane"),
+    ("^A [", "hide / show this list"),
+    ("^A ↑", "scroll back a page; then ↑ ↓ page, q leaves"),
+    ("^A z", "zoom: only the pane you're in"),
+    ("^A x", "close a pane"),
+    ("^A d", "detach, keeps running"),
+    ("^A ^A", "start of line (Ctrl-A itself)"),
+]
+
+
+class SafeScreen:
+    """curses raises when text touches the last cell or the window is tiny; the list just skips that text."""
+
+    def __init__(self, scr):
+        self.scr = scr
+
+    def addnstr(self, y, x, text, n, attr=0):
+        h, w = self.scr.getmaxyx()
+        if n <= 0 or y < 0 or y >= h or x < 0 or x >= w:
+            return
+        try:
+            self.scr.addnstr(y, x, text, min(n, w - x), attr)
+        except Exception:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self.scr, name)
+
+
+def log_error():
+    import traceback
+    path = HOME / ".cache" / "walle" / "errors.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + traceback.format_exc() + "\n")
+    return path
+
+
+def git_state(cwd, timeout=5):
+    """Branch, ahead/behind and file counts of a folder's git checkout, or None if it isn't one."""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    try:
+        r = subprocess.run(["git", "-C", cwd, "status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
+                           capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    g = {"branch": "", "oid": "", "upstream": False, "ahead": 0, "behind": 0, "gone": False,
+         "staged": 0, "modified": 0, "deleted": 0, "untracked": 0, "conflicts": 0}
+    tracked = False
+    for line in r.stdout.splitlines():
+        if line.startswith("# branch.head "):
+            g["branch"] = line[14:]
+        elif line.startswith("# branch.oid "):
+            g["oid"] = line[13:20]
+        elif line.startswith("# branch.upstream "):
+            g["upstream"] = True
+        elif line.startswith("# branch.ab "):
+            ahead, behind = line[12:].split()
+            g["ahead"], g["behind"] = int(ahead), -int(behind)
+            tracked = True
+        elif line[:2] in ("1 ", "2 "):
+            staged, work = line[2], line[3]
+            g["staged"] += staged != "."
+            g["deleted"] += work == "D"
+            g["modified"] += work in "MT"
+        elif line.startswith("u "):
+            g["conflicts"] += 1
+        elif line.startswith("? "):
+            g["untracked"] += 1
+    # Git names the upstream but prints no ahead/behind once the remote branch is deleted (usually: merged).
+    g["gone"] = g["upstream"] and not tracked
+    if g["branch"] == "(detached)":
+        g["branch"] = f"detached at {g['oid']}" if g["oid"] not in ("", "(initial") else "detached"
+    return g
+
+
+def make_palette(curses):
+    """Muted colours for dark backgrounds; falls back to plain attributes on 8-colour terminals."""
+    rich = curses.has_colors() and curses.COLORS >= 256
+    spec = {  # name: (256-colour fg, 8-colour fg, extra attribute)
+        "title": (173, curses.COLOR_RED, curses.A_BOLD),
+        "accent": (173, curses.COLOR_RED, curses.A_BOLD),
+        "project": (231, -1, curses.A_BOLD),
+        "chosen": (231, -1, curses.A_BOLD),
+        "text": (252, -1, 0),
+        "soft": (250, -1, 0),
+        "muted": (246, -1, 0),
+        "live": (173, curses.COLOR_RED, 0),
+        "mark": (147, curses.COLOR_BLUE, 0),
+        "tag": (147, curses.COLOR_BLUE, 0),
+        "note": (173, curses.COLOR_RED, 0),
+        "key": (173, curses.COLOR_RED, curses.A_BOLD),
+        "label": (250, -1, 0),
+        "rule": (239, -1, 0),
+        "branch": (147, curses.COLOR_BLUE, curses.A_BOLD),
+        "dirty": (173, curses.COLOR_RED, 0),
+        "sync": (110, curses.COLOR_CYAN, 0),
+        "staged": (180, curses.COLOR_YELLOW, 0),
+        "deleted": (174, curses.COLOR_RED, 0),
+        "untracked": (250, -1, 0),
+        "conflict": (203, curses.COLOR_RED, curses.A_BOLD),
+        "cost": (223, curses.COLOR_YELLOW, 0),
+        "costly": (173, curses.COLOR_RED, curses.A_BOLD),
+    }
+    out = {}
+    for n, (name, (fg, fg8, attr)) in enumerate(spec.items(), start=1):
+        if curses.has_colors():
+            curses.init_pair(n, fg if rich else fg8, -1)
+            attr |= curses.color_pair(n)
+        out[name] = attr
+    return out
+
+
+def tui():
+    """Full-screen list. Returns ("resume" | "new" | "start", row) to run in this terminal, or None."""
+    import curses
+    import locale
+
+    locale.setlocale(locale.LC_ALL, "")
+
+    view = {"agent": None, "query": "", "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False}
+    palette = {}
+    tmux_mode = in_tmux()
+
+    def load():
+        sessions = all_sessions()
+        if tmux_mode:
+            # A session sitting in a tmux pane is running, Cursor chats included.
+            in_panes = {p["ref"] for p in tmux_panes() if p["ref"]}
+            for x in sessions:
+                if x["ref"] in in_panes:
+                    x["isLive"] = True
+            sync_window_names(sessions)
+            view["sig"], view["due"] = pane_signature(), time.time() + 15
+        view["all"] = sessions
+        view["roots"] = project_roots(sessions)
+        view["worktrees"] = listed_worktrees(view["roots"])
+
+    def shown():
+        q = view["query"].lower()
+        sessions = [s for s in view["all"]
+                    if (not view["agent"] or s["agent"] == view["agent"])
+                    and (not q or q in " ".join(str(s.get(k) or "") for k in ("title", "project", "cwd", "branch", "firstPrompt")).lower())]
+        listed = {p: [(n, f) for n, f in wts if not q or q in n.lower()] for p, wts in view.get("worktrees", {}).items()}
+        return tree(sessions, view.get("roots", {}), listed)
+
+    git_cache, git_busy = {}, set()
+
+    def git_for(cwd):
+        """Git state of cwd from the cache, refreshed in the background (untracked files can take a second)."""
+        import threading
+        state, at = git_cache.get(cwd, (None, 0))
+        if cwd and cwd not in git_busy and time.time() - at > 15:
+            git_busy.add(cwd)
+
+            def work():
+                try:
+                    git_cache[cwd] = (git_state(cwd), time.time())
+                finally:
+                    git_busy.discard(cwd)
+            threading.Thread(target=work, daemon=True).start()
+        return state, cwd in git_busy and cwd not in git_cache
+
+    def wait_key(stdscr):
+        """Read one key with no timeout, for questions and the search box."""
+        stdscr.timeout(-1)
+        try:
+            return stdscr.get_wch()
+        finally:
+            stdscr.timeout(1000 if tmux_mode else -1)
+
+    def prompt(stdscr, y, text):
+        """One-line input at row y; Esc cancels (None), ^U clears."""
+        curses.curs_set(1)
+        buf = ""
+        while True:
+            room = stdscr.getmaxyx()[1] - 1
+            shown = text + buf
+            if len(shown) >= room:
+                shown = "…" + shown[-(room - 2):]
+            stdscr.move(y, 0)
+            stdscr.clrtoeol()
+            stdscr.addnstr(y, 0, shown, room)
+            ch = wait_key(stdscr)
+            if ch == "\x15":
+                buf = ""
+                continue
+            if ch in ("\n", "\r"):
+                break
+            if ch == "\x1b":
+                buf = None
+                break
+            if ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                buf = buf[:-1]
+            elif isinstance(ch, str) and ch.isprintable():
+                buf += ch
+        curses.curs_set(0)
+        return buf
+
+    def draw(real, items):
+        real.erase()
+        stdscr = SafeScreen(real)
+        h, w = stdscr.getmaxyx()
+        C = palette
+        # Header
+        label = {None: "all", "claude": "claude", "cursor": "cursor"}[view["agent"]]
+        stdscr.addnstr(0, 1, "Sessions", w - 2, C["title"])
+        info = f"  {label} · {sum(1 for x in items if x['row'] == 'session')}"
+        if view["query"]:
+            info += f" · “{view['query']}”"
+        if view["marked"]:
+            info += f" · {len(view['marked'])} marked"
+        stdscr.addnstr(0, 9, info, max(0, w - 10), C["muted"])
+        cols = max(1, (w - 1) // 13)
+        bar_rows = [BAR[i:i + cols] for i in range(0, len(BAR), cols)]
+        bottom = h - len(bar_rows)
+        if view["help"]:
+            import textwrap
+            y, room = 2, max(8, w - 13)
+            for key, what in HELP:
+                parts = textwrap.wrap(what, room) or [""]
+                if y + len(parts) > bottom - 2:
+                    break
+                stdscr.addnstr(y, 2, key, 9, C["key"])
+                for part in parts:
+                    stdscr.addnstr(y, 12, part, room, C["text"])
+                    y += 1
+            stdscr.addnstr(bottom - 1, 2, "press any key to go back", w - 3, C["muted"])
+            stdscr.refresh()
+            return
+        # Details of the highlighted session, wrapped to the width: folder, then git state, messages and cost
+        def flow(parts, cap):
+            """Lay (text, attr, is_separator) parts into rows of the list's width; separators never start a row."""
+            rows, row, used, room = [], [], 0, max(1, w - 2)
+            for text, attr, sep in parts:
+                if used + len(text) > room and row:
+                    if row[-1][2]:
+                        row.pop()
+                    rows.append(row)
+                    row, used = [], 0
+                if sep and not row:
+                    continue
+                text = text.lstrip() if not row else text
+                while len(text) > room:
+                    rows.append([(text[:room], attr, False)])
+                    text = text[room:]
+                row.append((text, attr, sep))
+                used += len(text)
+            if row and row[-1][2]:
+                row.pop()
+            if row:
+                rows.append(row)
+            return [[(t, a) for t, a, _ in r] for r in rows[:cap]]
+        details = []
+        cur = items[view["sel"]] if items else None
+        if cur:
+            full = cur["title"] + ("  (this session)" if cur.get("isCurrent") else "")
+            details += flow([(word + " ", C["chosen"], False) for word in full.split()], 3)
+            cwd = (cur["cwd"] or "").replace(str(HOME), "~").rstrip("/")
+            pieces = cwd.split("/") if cwd else []
+            path = [(piece + "/", C["muted"], False) for piece in pieces[:-1]] + ([(pieces[-1], C["text"], False)] if pieces else [("no folder", C["muted"], False)])
+            g, checking = git_for(cur["cwd"])
+            dot = ("  ·  ", C["rule"], True)
+            branch, changes = [], []
+            if g:
+                branch.append((g["branch"], C["branch"], False))
+                if g["ahead"]:
+                    branch.append((f"  ↑{g['ahead']} to push", C["sync"], False))
+                if g["behind"]:
+                    branch.append((f"  ↓{g['behind']} to pull", C["sync"], False))
+                if not g["upstream"] and not g["branch"].startswith("detached"):
+                    branch.append(("  not pushed yet", C["muted"], False))
+                for key, word, colour in (("conflicts", "conflict", "conflict"), ("staged", "staged", "staged"),
+                                          ("modified", "modified", "dirty"), ("deleted", "deleted", "deleted"),
+                                          ("untracked", "untracked", "untracked")):
+                    if g[key]:
+                        plural = "s" if key == "conflicts" and g[key] > 1 else ""
+                        changes += [dot, (f"{g[key]} {word}{plural}", C[colour], False)]
+                if not changes:
+                    changes = [("no local changes", C["muted"], False)]
+            elif checking:
+                branch = [("checking git…", C["muted"], False)]
+            if g and g["gone"]:
+                branch.append(("  gone upstream", C["tag"], False))
+            if cur["row"] == "session":
+                info = [(f"{cur['messageCount']} msgs", C["soft"], False)]
+                usd = cur.get("costUSD") or 0
+                if usd:
+                    info += [dot, (f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)]
+            else:
+                info = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False), dot,
+                        ("⌫ removes it" if cur["row"] == "worktree" else "t: new worktree", C["muted"], False)]
+            details += flow(path, 3) + flow(branch, 2) + flow(changes, 2) + flow(info, 2)
+        import textwrap
+        notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4] or [""]
+        # Body: a project row, its sessions, then each worktree row with its sessions indented
+        twins = {}
+        for x in items:
+            if x["row"] == "session":
+                twins[(x["project"], x["title"])] = twins.get((x["project"], x["title"]), 0) + 1
+        body_top, body_h = 2, max(1, bottom - 4 - len(details) - len(notes))
+        at = view["sel"]
+        if at < view["top"]:
+            view["top"] = max(0, at - 1 if at > 0 and items[at - 1]["row"] == "project" else at)
+        elif at >= view["top"] + body_h:
+            view["top"] = at - body_h + 1
+        for row, s in enumerate(items[view["top"]:view["top"] + body_h]):
+            y = body_top + row
+            selected = view["top"] + row == view["sel"]
+            stdscr.addnstr(y, 1, "❯" if selected else " ", 1, C["accent"])
+            if s["row"] == "project":
+                stdscr.addnstr(y, 3, s["title"], w - 4, C["project"])
+                continue
+            if s["row"] == "worktree":
+                g, _ = git_for(s["cwd"])
+                name = s["title"]
+                stdscr.addnstr(y, 5, "⑂ ", 2, C["tag"])
+                stdscr.addnstr(y, 7, name, w - 8, C["chosen"] if selected else C["text"])
+                x, badges = 7 + len(name), []
+                if g:
+                    dirty = sum(g[k] for k in ("conflicts", "staged", "modified", "deleted", "untracked"))
+                    if dirty:
+                        badges.append((f"  ✎{dirty}", C["dirty"]))
+                    if g["gone"]:
+                        badges.append(("  gone", C["tag"]))
+                if not s["count"]:
+                    badges.append(("  no sessions", C["muted"]))
+                if g and g["branch"] and g["branch"] != name:
+                    badges.append(("  " + g["branch"], C["muted"]))
+                for text, attr in badges:
+                    if x + len(text) > w - 1:
+                        break
+                    stdscr.addnstr(y, x, text, len(text), attr)
+                    x += len(text)
+                continue
+            pad = 2 * s.get("depth", 0)
+            stdscr.addnstr(y, 2, "•" if s["ref"] in view["marked"] else " ", 1, C["mark"])
+            stdscr.addnstr(y, 3, "●" if s["isLive"] else " ", 1, C["live"])
+            stdscr.addnstr(y, 5 + pad, f"{age(s['lastActivity']):>4}", 4, C["muted"])
+            x = 11 + pad
+            if w >= 90:
+                cost = f"${s['costUSD']:.2f}" if s.get("costUSD") else ""
+                stdscr.addnstr(y, x, f"{s['agent']:<6} {size(s['sizeBytes']):>5} {cost:>8}", 21, C["muted"])
+                x += 23
+            elif s["agent"] == "cursor":
+                stdscr.addnstr(y, x, "cursor ", 7, C["tag"])
+                x += 7
+            this = "  (this session)" if s["isCurrent"] else ""
+            title = s["title"] + this
+            # Labels for look-alike rows, longest first; the title always comes first.
+            labels = []
+            if twins.get((s["project"], s["title"]), 0) > 1:
+                short = f"#{s['id'][:4]}"
+                labels = [f"  {short} · {s['messageCount']} msgs", f"  {short}"] if s["messageCount"] else [f"  (empty) {short}", f"  {short}"]
+            elif s["messageCount"] == 0:
+                labels = ["  (empty)"]
+            attr = C["chosen"] if selected else (C["text"] if s["isLive"] else C["soft"])
+            room = w - x - 1
+            shown_title = title[:room]
+            stdscr.addnstr(y, x, shown_title, len(shown_title), attr)
+            x2, left = x + len(shown_title), room - len(shown_title)
+            extra = next((l for l in labels if len(l) <= left), "")
+            if extra:
+                stdscr.addnstr(y, x2, extra, len(extra), C["muted"])
+        if not items:
+            stdscr.addnstr(body_top, 2, "No sessions." if not view["query"] else "Nothing matches the search.", w - 3, C["muted"])
+        for n, row in enumerate(details):
+            x = 1
+            for text, attr in row:
+                stdscr.addnstr(bottom - 1 - len(notes) - len(details) + n, x, text, len(text), attr)
+                x += len(text)
+        for n, line in enumerate(notes):
+            stdscr.addnstr(bottom - 1 - len(notes) + n, 1, line, w - 2, C["note"])
+        stdscr.addnstr(bottom - 1, 0, "─" * (w - 1), w - 1, C["rule"])
+        for n, row in enumerate(bar_rows):
+            for c, (key, what) in enumerate(row):
+                x = 1 + c * 13
+                stdscr.addnstr(bottom + n, x, key, 5, C["key"])
+                stdscr.addnstr(bottom + n, x + len(key) + 1, what, 12 - len(key) - 1, C["label"])
+        stdscr.refresh()
+        # Redraw soon while a git check runs, so its result shows without a key press.
+        real.timeout(250 if git_busy else (1000 if tmux_mode else -1))
+
+    def run(stdscr):
+        curses.curs_set(0)
+        stdscr.keypad(True)
+        if curses.has_colors():
+            curses.use_default_colors()
+        palette.update(make_palette(curses))
+        view["msg"] = "Loading…"
+        draw(stdscr, [])
+        load()
+        view["msg"] = ""
+        # In tmux the list stays open beside the sessions: check the panes every second, reload fully when they change.
+        stdscr.timeout(1000 if tmux_mode else -1)
+        while True:
+            try:
+                step(stdscr)
+                items = view.get("items") or []
+                if items:
+                    view["selref"] = items[min(view["sel"], len(items) - 1)]["ref"]
+            except SystemExit:
+                raise
+            except Exception:
+                # Keep the list alive; the details go to a log file.
+                view["msg"] = f"Something went wrong; details in {log_error()}"
+            if view.get("done"):
+                return None if view["done"][0] == "quit" else view["done"]
+
+    def step(stdscr):
+        if True:
+            items = shown()
+            view["items"] = items
+            refs = [x["ref"] for x in items]
+            if view.get("selref") in refs:
+                view["sel"] = refs.index(view["selref"])
+            view["sel"] = min(view["sel"], max(0, len(items) - 1))
+            draw(stdscr, items)
+            try:
+                ch = stdscr.get_wch()
+            except KeyboardInterrupt:
+                if tmux_mode:
+                    return
+                view["done"] = ("quit", None)
+                return
+            except curses.error:
+                if tmux_mode and (time.time() >= view.get("due", 0) or pane_signature() != view.get("sig")):
+                    load()
+                return
+            view["msg"] = ""
+            h, _ = stdscr.getmaxyx()
+            cur = items[view["sel"]] if items else None
+            if view["help"]:
+                view["help"] = False
+                return
+            if ch == "?":
+                view["help"] = True
+            elif ch in ("q", "\x1b") and not tmux_mode:
+                view["done"] = ("quit", None)
+                return
+            elif ch == "q":
+                view["msg"] = "q is off in tmux · ^A [ hides the list"
+            elif ch in (curses.KEY_DOWN, "j"):
+                view["sel"] = min(len(items) - 1, view["sel"] + 1)
+            elif ch in (curses.KEY_UP, "k"):
+                view["sel"] = max(0, view["sel"] - 1)
+            elif ch == curses.KEY_NPAGE:
+                view["sel"] = min(len(items) - 1, view["sel"] + h - 5)
+            elif ch == curses.KEY_PPAGE:
+                view["sel"] = max(0, view["sel"] - (h - 5))
+            elif ch in (curses.KEY_HOME, "g"):
+                view["sel"] = 0
+            elif ch in (curses.KEY_END, "G"):
+                view["sel"] = max(0, len(items) - 1)
+            elif ch in ("\n", "\r", curses.KEY_ENTER, "o", "n") and cur:
+                new = ch == "n" or cur["row"] != "session"
+                if new and not (cur.get("cwd") and os.path.isdir(cur["cwd"])):
+                    view["msg"] = "That folder is gone; t makes a worktree, s opens a shell."
+                    return
+                if not tmux_mode:
+                    view["done"] = ("new" if new else "resume", cur)
+                    return
+                where = cur["title"] if cur["row"] == "worktree" else cur["project"]
+                view["msg"] = tmux_open(cur, new=new) or ("Started a new session in " + where if new else "")
+                load()
+                if new or not cur["isLive"]:
+                    view["due"] = time.time() + 2.5  # a fresh session shows up in Claude's list a moment later
+            elif ch == "t" and cur:
+                root = cur.get("root") or repo_root(cur.get("cwd"))
+                if not root:
+                    view["msg"] = f"{cur['project']} isn't a git repo; n starts Claude there."
+                    return
+                bar_h = -(-len(BAR) // max(1, (stdscr.getmaxyx()[1] - 1) // 13))
+                spec = prompt(stdscr, h - bar_h - 2, f" {Path(root).name}: ticket or name, title: ")
+                if not spec or not spec.strip():
+                    return
+                view["msg"] = "Creating the worktree…"
+                draw(stdscr, items)
+                try:
+                    wt, label, notes = create_worktree(root, spec)
+                except WalleError as e:
+                    view["msg"] = str(e)
+                    return
+                if not tmux_mode:
+                    view["done"] = ("start", {"cwd": wt, "label": label})
+                    return
+                view["msg"] = tmux_open(None, new=True, cwd=wt, label=label) or " ".join([f"Started “{label}”."] + notes)
+                load()
+                view["selref"], view["due"] = f"worktree:{wt}", time.time() + 2.5
+            elif ch == "x" and cur:
+                if cur["row"] != "session":
+                    view["msg"] = "x closes a session; pick one."
+                    return
+                if not cur["isLive"]:
+                    view["msg"] = "That session isn't running."
+                    return
+                if cur["isCurrent"]:
+                    view["msg"] = "That's the session this list runs in."
+                    return
+                view["msg"] = f"Close “{cur['title'][:36]}”? It stays resumable. y/n"
+                draw(stdscr, items)
+                if wait_key(stdscr) in ("y", "Y"):
+                    view["msg"] = close_session(cur)
+                    time.sleep(0.5)
+                    load()
+                else:
+                    view["msg"] = "Left running."
+            elif ch == "s":
+                if not tmux_mode:
+                    subprocess.run(["open", "-a", "Terminal", cur["cwd"] if cur and cur.get("cwd") and os.path.isdir(cur["cwd"]) else str(HOME)])
+                    view["msg"] = "Opened a Terminal window there."
+                    return
+                view["msg"] = tmux_open(cur, shell=True) or "Shell on the right: cd anywhere, then run claude."
+                load()
+            elif ch == "w" and cur and cur["row"] == "session":
+                try:
+                    cmd_resume(cur, quiet=True)
+                    view["msg"] = f"Opened in a new Terminal window: {cur['title'][:50]}"
+                except (subprocess.CalledProcessError, OSError) as e:
+                    view["msg"] = f"Couldn't open Terminal: {e}"
+            elif ch == " " and cur:
+                if cur["row"] == "session":
+                    view["marked"] ^= {cur["ref"]}
+                view["sel"] = min(len(items) - 1, view["sel"] + 1)
+            elif ch == "e":
+                empty = {s["ref"] for s in items if s["row"] == "session" and s["messageCount"] == 0
+                         and not s["isLive"] and not s["isCurrent"]}
+                view["marked"] |= empty
+                view["msg"] = f"Marked {len(empty)} empty session(s). Press ⌫ to delete them."
+            elif ch in (curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b") and cur and cur["row"] == "worktree" and not view["marked"]:
+                view["msg"] = f"Checking {cur['title']}…"
+                draw(stdscr, items)
+                try:
+                    plan = cleanup_plan(cur["cwd"], view["all"])
+                except WalleError as e:
+                    view["msg"] = str(e)
+                    return
+                view["msg"] = plan["summary"] + " y/n"
+                draw(stdscr, items)
+                if wait_key(stdscr) not in ("y", "Y"):
+                    view["msg"] = "Kept it."
+                    return
+                view["msg"] = f"Removing {plan['name']}…"
+                draw(stdscr, items)
+                try:
+                    view["msg"] = do_cleanup(plan)
+                except WalleError as e:
+                    view["msg"] = str(e)
+                load()
+            elif ch in (curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b") and cur:
+                if cur["row"] == "project" and not view["marked"]:
+                    view["msg"] = "A project stays; ⌫ on a worktree or a session removes that."
+                    return
+                targets = [s for s in items if s["ref"] in view["marked"]] or [cur]
+                blocked = [s for s in targets if s["isLive"] or s["isCurrent"]]
+                todo = [s for s in targets if s not in blocked]
+                if not todo:
+                    view["msg"] = "Running sessions and this session can't be deleted."
+                    return
+                skipped = f" ({len(blocked)} running, skipped)" if blocked else ""
+                one = f"“{todo[0]['title'][:40]}”" if len(todo) == 1 else f"{len(todo)} sessions"
+                view["msg"] = f"Move {one} to the Trash{skipped}? y/n"
+                draw(stdscr, items)
+                if wait_key(stdscr) in ("y", "Y"):
+                    done, errors = move_to_trash(todo)
+                    view["marked"] -= {s["ref"] for s in todo}
+                    load()
+                    view["msg"] = f"Moved {done} session(s) to the Trash." + (f" {errors[0]}" if errors else "")
+                else:
+                    view["msg"] = "Nothing trashed."
+            elif ch == "/":
+                bar_h = -(-len(BAR) // max(1, (stdscr.getmaxyx()[1] - 1) // 13))
+                q = prompt(stdscr, h - bar_h - 2, " search: ")
+                if q is not None:
+                    view["query"], view["sel"], view["top"] = q, 0, 0
+            elif ch == "\t":
+                order = [None, "claude", "cursor"] if any(x["agent"] == "cursor" for x in view["all"]) else [None, "claude"]
+                view["agent"] = order[(order.index(view["agent"]) + 1) % len(order)] if view["agent"] in order else None
+                view["sel"], view["top"] = 0, 0
+            elif ch == "r":
+                view["msg"] = "Loading…"
+                draw(stdscr, items)
+                load()
+                view["msg"] = "Refreshed."
+            elif ch == curses.KEY_RESIZE:
+                pass
+
+    os.environ.setdefault("ESCDELAY", "25")
+    if tmux_mode:
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    return curses.wrapper(run)
+
+
+def interactive():
+    if not sys.stdout.isatty():
+        return table(all_sessions())
+    picked = tui()
+    if not picked:
+        return
+    what, s = picked
+    if what in ("new", "start"):
+        return start_claude(s["cwd"], s.get("label"))
+    command, cwd = resume_command(s)
+    if s["cwd"] and not cwd:
+        print(f"note: {s['cwd']} no longer exists; starting from your home folder", file=sys.stderr)
+    os.chdir(cwd or HOME)
+    if s["agent"] == "claude" and s.get("kind") == "background" and s["isLive"]:
+        argv = ["claude", "attach", s["id"]]
+    else:
+        argv = ["claude", "--resume", s["id"]] if s["agent"] == "claude" else ["cursor-agent", "--resume", s["id"]]
+    print(f"$ cd {cwd or HOME} && {shlex.join(argv)}")
+    os.execvp(argv[0], argv)
+
+
+def start_claude(cwd, label=None):
+    """Replace walle with a new Claude session in cwd, named label."""
+    cwd = cwd if cwd and os.path.isdir(cwd) else str(HOME)
+    argv = ["claude", "-n", label] if label else ["claude"]
+    os.chdir(cwd)
+    print(f"$ cd {sh_quote(cwd)} && {shlex.join(argv)}")
+    os.execvp(argv[0], argv)
+
+
+def cmd_new(words, no_start):
+    here = os.getcwd()
+    if not words:
+        if no_start:
+            raise SystemExit("walle: --no-start needs a ticket or name")
+        return start_claude(here)
+    root = repo_root(here)
+    if not root:
+        print("walle: not in a git repo, so no worktree; starting Claude here", file=sys.stderr)
+        return start_claude(here, " ".join(words))
+    try:
+        wt, label, notes = create_worktree(root, " ".join(words))
+    except WalleError as e:
+        raise SystemExit(f"walle: {e}")
+    print(f"{wt.replace(str(HOME), '~')}: " + " ".join(notes))
+    if not no_start:
+        start_claude(wt, label)
+
+
+def cmd_clean(target, yes):
+    folder = target if os.path.isdir(target) and ("/" in target or target in (".", "..")) else None
+    if not folder:
+        root = repo_root(os.getcwd())
+        if not root:
+            raise SystemExit("walle: run it inside the repo, or pass the worktree's path")
+        folder = os.path.join(root, ".worktrees", target)
+    try:
+        plan = cleanup_plan(os.path.abspath(folder), all_sessions())
+    except WalleError as e:
+        raise SystemExit(f"walle: {e}")
+    print(plan["summary"])
+    for c in plan["caches"]:
+        print(f"  DerivedData {c}")
+    for s in plan["sessions"]:
+        print(f"  session {s['ref']}  {s['title'][:60]}")
+    if not yes and input("[y/N] ").strip().lower() != "y":
+        return print("Kept it.")
+    try:
+        print(do_cleanup(plan))
+    except WalleError as e:
+        raise SystemExit(f"walle: {e}")
+    if inside(os.environ.get("PWD", ""), plan["wt"]):
+        print(f"Your shell is still in the removed folder: cd {sh_quote(plan['root'])}")
+
+
+def main():
+    if len(sys.argv) == 1:
+        return cmd_tmux()
+    ap = argparse.ArgumentParser(prog="walle", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("list")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--agent", choices=["claude", "cursor"])
+    p.add_argument("--project")
+    p = sub.add_parser("resume")
+    p.add_argument("id")
+    p.add_argument("--print", action="store_true", help="print the command instead of opening Terminal")
+    p = sub.add_parser("trash")
+    p.add_argument("ids", nargs="+")
+    p.add_argument("--yes", action="store_true")
+    p = sub.add_parser("prune")
+    p.add_argument("--empty", action="store_true", help="sessions without a single prompt")
+    p.add_argument("--older-than")
+    p.add_argument("--project")
+    p.add_argument("--agent", choices=["claude", "cursor"])
+    p.add_argument("--yes", action="store_true", help="trash them; without it, only print")
+    p = sub.add_parser("new", help="Claude in a worktree <repo>/.worktrees/<name> of this repo (plain Claude without a name)")
+    p.add_argument("words", nargs="*", metavar="TICKET|name [title]")
+    p.add_argument("--no-start", action="store_true", help="only prepare the worktree")
+    p = sub.add_parser("clean", help="remove a worktree with its DerivedData, sessions and (if merged) branch")
+    p.add_argument("target", metavar="NAME|PATH")
+    p.add_argument("--yes", action="store_true")
+    sub.add_parser("sessions", help="the sessions list on its own, in this terminal")
+    sp = sub.add_parser("sidebar", help="show or hide the list on the left of the current tmux window (^A [)")
+    sp.add_argument("window", nargs="?", help="tmux window id; the current one by default")
+    sub.add_parser("fit", help="set the list back to its width (tmux runs it when the window resizes)")
+    a = ap.parse_args()
+
+    if a.cmd == "sessions":
+        return interactive()
+    if a.cmd == "sidebar":
+        return cmd_sidebar(a.window)
+    if a.cmd == "fit":
+        return cmd_fit()
+    if a.cmd == "new":
+        return cmd_new(a.words, a.no_start)
+    if a.cmd == "clean":
+        return cmd_clean(a.target, a.yes)
+
+    if a.cmd == "list":
+        sessions = all_sessions(a.agent, a.project)
+        if a.json:
+            json.dump(sessions, sys.stdout)
+            print()
+        else:
+            table(sessions)
+    elif a.cmd == "resume":
+        cmd_resume(find(all_sessions(), a.id), a.print)
+    elif a.cmd == "trash":
+        sessions = all_sessions()
+        trash([find(sessions, i) for i in a.ids], a.yes)
+    elif a.cmd == "prune":
+        if not (a.empty or a.older_than):
+            raise SystemExit("walle: prune needs --empty and/or --older-than")
+        cutoff = time.time() * 1000 - parse_duration(a.older_than) * 1000 if a.older_than else None
+        picked = [s for s in all_sessions(a.agent, a.project)
+                  if (not a.empty or s["messageCount"] == 0) and (cutoff is None or s["lastActivity"] < cutoff)]
+        if not a.yes:
+            table(picked, empty_worktrees=False)
+            print(f"\n{len(picked)} session(s) would be trashed. Add --yes to trash them.")
+        else:
+            trash(picked, yes=True)
+
+
+if __name__ == "__main__":
+    main()
