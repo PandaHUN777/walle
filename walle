@@ -1193,7 +1193,7 @@ def tui():
         stdscr.addnstr(0, 9, info, max(0, w - 10), C["muted"])
         cols = max(1, (w - 1) // 13)
         bar_rows = [BAR[i:i + cols] for i in range(0, len(BAR), cols)]
-        bottom = h - len(bar_rows)
+        bottom = h - len(bar_rows) - 1
         if view["help"]:
             import textwrap
             y, room = 2, max(8, w - 13)
@@ -1357,6 +1357,7 @@ def tui():
                 x = 1 + c * 13
                 stdscr.addnstr(bottom + n, x, key, 5, C["key"])
                 stdscr.addnstr(bottom + n, x + len(key) + 1, what, 12 - len(key) - 1, C["label"])
+        stdscr.addnstr(h - 1, 0, "─" * (w - 1), w - 1, C["rule"])
         stdscr.refresh()
         # Redraw soon while a git check runs, so its result shows without a key press.
         real.timeout(250 if git_busy else (1000 if tmux_mode else -1))

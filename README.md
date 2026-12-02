@@ -22,7 +22,8 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
  x close      del delete      │
  / search     space mark      │
  tab filter   ? more          │
- walle  1 Add dark mode      shift ← → panes   ^A ↑ scroll
+──────────────────────────────│
+ walle  14:03:27  cpu 17%  mem 0.8G  1 Add dark mode
 ```
 
 Projects are headings, worktrees (`⑂`, with `✎2` uncommitted files) sit one level below, and their sessions one more. `●` marks a running session, `❯` the selected one. The selected session's details and the keys are at the bottom.
@@ -84,6 +85,8 @@ walle --help                   # everything else: resume, trash, prune
 | `Ctrl-A z` | zoom the current pane |
 | `Ctrl-A d` | detach; everything keeps running |
 
+The status bar shows the time and what the whole workspace uses: CPU per core (100% is one full core, as in Activity Monitor) and memory, for every Claude, shell and the list together.
+
 The prefix is `Ctrl-A`, because Claude Code uses `Ctrl-B`. walle starts Claude with its classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`), so the conversation is in tmux's history, where scroll mode and search can reach it.
 
 ## Worktrees
@@ -121,9 +124,9 @@ Xcode and `xcodebuild` already keep DerivedData per folder. fastlane projects of
 
 ## Further development
 
-**Scrollback memory.** tmux writes no logs; each pane keeps up to 50,000 lines in memory (~25 MB for a Claude pane).
+**Scrollback memory.** tmux keeps each pane's history in memory only, about 0.7 KB a line, so a full 50,000-line Claude pane is ~35 MB: small next to Claude itself (~700 MB), and it costs no CPU. Logging it to files (`pipe-pane`) isn't worth it: the output is full of escape codes and spinner redraws, and Claude already saves the whole conversation in its transcript, which `walle resume` reopens.
 - [ ] Clear a pane's scrollback when walle reuses it (`x` leaves Claude's output behind the new shell)
-- [ ] Lower the default `history-limit` to 10,000 lines
+- [ ] Lower the default `history-limit` to 10,000 lines (~7 MB a pane); older output stays in the transcript
 - [ ] `Ctrl-A k` to clear the current pane
 
 **Session state.** Today `●` only means "running".
