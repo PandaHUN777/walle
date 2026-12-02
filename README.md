@@ -3,15 +3,29 @@
 A tmux workspace for [Claude Code](https://claude.com/claude-code): your sessions in a list on the left, Claude on the right. Start a session in a fresh git worktree per ticket, and clean it up again in one step, caches included.
 
 ```
-┌ Sessions  all · 8 ──┬─────────────────────────────────────────┐
-│ ❯ my-app            │                                         │
-│     2m  Fix login   │   Claude Code                           │
-│   ⑂ ABC-123 main ✎2 │                                         │
-│       now  Add …    │                                         │
-│   other-repo        │                                         │
-│     3d  Refactor …  │                                         │
-└─────────────────────┴─────────────────────────────────────────┘
+ Sessions  all · 4            │
+                              │ Claude Code
+   my-app                     │
+       2h  Fix login crash    │ > _
+ ❯ ●  now  Add dark mode      │
+     ⑂ ABC-123  ✎2            │
+   ●     5m  Login screen     │
+   other-repo                 │
+       3d  Refactor parser    │
+                              │
+ Add dark mode                │
+ ~/code/my-app                │
+ 12 msgs  ·  $0.40            │
+──────────────────────────────│
+ enter open   n new           │
+ t worktree   s shell         │
+ x close      del delete      │
+ / search     space mark      │
+ tab filter   ? more          │
+ walle  1 Add dark mode      shift ← → panes   ^A ↑ scroll
 ```
+
+Projects are headings, worktrees (`⑂`, with `✎2` uncommitted files) sit one level below, and their sessions one more. `●` marks a running session, `❯` the selected one. The selected session's details and the keys are at the bottom.
 
 It also lists Cursor CLI sessions, and can resume, close or trash any of them.
 
