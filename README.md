@@ -116,6 +116,26 @@ Xcode and `xcodebuild` already keep DerivedData per folder. fastlane projects of
 | `WALLE_WIDTH` | width of the list, `20%` or a number of columns |
 | `WALLE_DERIVED_DATA_ROOT` | Xcode's DerivedData location |
 
+## Further development
+
+**Scrollback memory.** tmux writes no logs; each pane keeps up to 50,000 lines in memory (~25 MB for a Claude pane).
+- [ ] Clear a pane's scrollback when walle reuses it (`x` leaves Claude's output behind the new shell)
+- [ ] Lower the default `history-limit` to 10,000 lines
+- [ ] `Ctrl-A k` to clear the current pane
+
+**Session state.** Today `●` only means "running".
+- [ ] Show working (spinner), needs permission, and waiting for you
+- [ ] Get it from Claude Code hooks passed with `claude --settings`, so the user's settings stay untouched
+- [ ] Fall back to the transcript's last entry for sessions walle didn't start
+- [ ] Show it in tmux window names, optionally as a macOS notification
+
+**Diff, Markdown and plans.** A pane under Claude for the selected session.
+- [ ] `d`: `git diff` of its folder
+- [ ] `p`: its plan from `~/.claude/plans/`, found through the transcript
+- [ ] Render Markdown instead of raw text
+- [ ] Refresh when the files change
+- [ ] Built-in colouring, with `delta` or `glow` when installed
+
 ## License
 
 Public domain ([The Unlicense](UNLICENSE)): use it for anything, no conditions.
