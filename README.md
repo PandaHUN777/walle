@@ -23,7 +23,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
  / search     space mark      │
  tab filter   ? more          │
 ──────────────────────────────│
- walle  14:03:27  cpu 17%  mem 0.8G  1 Add dark mode
+ walle  14:03:27 │ cpu 17%  mem 0.8G │ 1 Add dark mode
 ```
 
 Projects are headings, worktrees (`⑂`, with `✎2` uncommitted files) sit one level below, and their sessions one more. `●` marks a running session, `❯` the selected one. The selected session's details and the keys are at the bottom.
