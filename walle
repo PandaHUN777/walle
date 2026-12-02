@@ -977,7 +977,7 @@ HELP = [
     ("⇧← ⇧→", "list <-> Claude"),
     ("^A space", "last pane"),
     ("^A [", "hide / show this list"),
-    ("^A ↑", "scroll back a page; then ↑ ↓ page, q leaves"),
+    ("^A ↑", "scroll: ↑ ↓ lines, u d half screen, g G ends, / search, q back"),
     ("^A z", "zoom: only the pane you're in"),
     ("^A x", "close a pane"),
     ("^A d", "detach, keeps running"),

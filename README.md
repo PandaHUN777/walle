@@ -76,12 +76,15 @@ walle --help                   # everything else: resume, trash, prune
 | Key | Does |
 |---|---|
 | `Shift ←` `Shift →` | switch between the list and Claude |
-| `Ctrl-A ↑` | scroll up a page; then `↑` `↓` page, `q` leaves |
+| `Ctrl-A ↑` | scroll mode, half a screen up |
+| `↑` `↓` / `u` `d` / `g` `G` | in scroll mode: 3 lines / half a screen / top or bottom |
+| `/` then `n` `N` | in scroll mode: search up as you type, then older / newer match |
+| `q` | leave scroll mode; it stays on at the bottom until then |
 | `Ctrl-A [` | hide or show the list |
 | `Ctrl-A z` | zoom the current pane |
 | `Ctrl-A d` | detach; everything keeps running |
 
-The prefix is `Ctrl-A`, because Claude Code uses `Ctrl-B`.
+The prefix is `Ctrl-A`, because Claude Code uses `Ctrl-B`. walle starts Claude with its classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`), so the conversation is in tmux's history, where scroll mode and search can reach it.
 
 ## Worktrees
 
