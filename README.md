@@ -13,7 +13,6 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
    other-repo                 │
        3d  Refactor parser    │
                               │
- Add dark mode                │
  ~/code/my-app                │
  12 msgs  ·  $0.40            │
 ──────────────────────────────│

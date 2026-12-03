@@ -40,6 +40,10 @@ HELP = [
     ("!", "needs your OK or an answer"),
     ("●", "running, waiting for you"),
     ("", ""),
+    ("↑ ↓", "git: commits to push, to pull"),
+    ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
+    ("✖  ✓", "conflicts; no local changes"),
+    ("", ""),
     ("⇧← ⇧→", "list <-> Claude"),
     ("^A space", "last pane"),
     ("^A [", "hide / show this list"),
@@ -330,8 +334,6 @@ def tui():
             view["marquee"] = (cur and cur["ref"], time.time())
         view["wake"] = float("inf")
         if cur:
-            full = cur["title"] + ("  (this session)" if cur.get("isCurrent") else "")
-            details += flow([(word + " ", C["chosen"], False) for word in full.split()], 3)
             cwd = (cur["cwd"] or "").replace(str(HOME), "~").rstrip("/")
             pieces = cwd.split("/") if cwd else []
             path = [(piece + "/", C["muted"], False) for piece in pieces[:-1]] + ([(pieces[-1], C["text"], False)] if pieces else [("no folder", C["muted"], False)])
@@ -341,19 +343,18 @@ def tui():
             if g:
                 branch.append((g["branch"], C["branch"], False))
                 if g["ahead"]:
-                    branch.append((f"  ↑{g['ahead']} to push", C["sync"], False))
+                    branch.append((f"  ↑{g['ahead']}", C["sync"], False))
                 if g["behind"]:
-                    branch.append((f"  ↓{g['behind']} to pull", C["sync"], False))
+                    branch.append((f"  ↓{g['behind']}", C["sync"], False))
                 if not g["upstream"] and not g["branch"].startswith("detached"):
                     branch.append(("  not pushed yet", C["muted"], False))
-                for key, word, colour in (("conflicts", "conflict", "conflict"), ("staged", "staged", "staged"),
-                                          ("modified", "modified", "dirty"), ("deleted", "deleted", "deleted"),
-                                          ("untracked", "untracked", "untracked")):
+                for key, icon, colour in (("conflicts", "✖", "conflict"), ("staged", "+", "staged"),
+                                          ("modified", "✎", "dirty"), ("deleted", "✘", "deleted"),
+                                          ("untracked", "?", "untracked")):
                     if g[key]:
-                        plural = "s" if key == "conflicts" and g[key] > 1 else ""
-                        changes += [dot, (f"{g[key]} {word}{plural}", C[colour], False)]
+                        changes += [("  ", C["rule"], True), (f"{icon}{g[key]}", C[colour], False)]
                 if not changes:
-                    changes = [("no local changes", C["muted"], False)]
+                    changes = [("  ", C["rule"], True), ("✓", C["muted"], False)]
             elif checking:
                 branch = [("checking git…", C["muted"], False)]
             if g and g["gone"]:
@@ -368,7 +369,7 @@ def tui():
             else:
                 info = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False), dot,
                         ("⌫ removes it" if cur["row"] == "worktree" else "t: new worktree", C["muted"], False)]
-            details += flow(path, 3) + flow(branch, 2) + flow(changes, 2) + flow(info, 2)
+            details += flow(path, 3) + flow(branch + changes, 2) + flow(info, 2)
         import textwrap
         notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4] or [""]
         # Body: a project row, its sessions, then each worktree row with its sessions indented
