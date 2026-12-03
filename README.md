@@ -88,7 +88,7 @@ walle --help                   # everything else: resume, trash, prune
 
 The status bar shows the time and what the whole workspace uses: CPU per core (100% is one full core, as in Activity Monitor) and memory, for every Claude, shell and the list together.
 
-The prefix is `Ctrl-A`, because Claude Code uses `Ctrl-B`. walle starts Claude with its classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`), so the conversation is in tmux's history, where scroll mode and search can reach it. `/clear` clears that history too: walle passes Claude a `SessionStart` hook with `--settings`, so your own settings stay untouched.
+The prefix is `Ctrl-A`, because Claude Code uses `Ctrl-B` to run a command in the background. Another one goes in `~/.config/walle/tmux.conf` (`set -g prefix C-s`); the status bar and `?` then show that key. Avoid `C-b`: Claude would never get it. walle starts Claude with its classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`), so the conversation is in tmux's history, where scroll mode and search can reach it. `/clear` clears that history too: walle passes Claude a `SessionStart` hook with `--settings`, so your own settings stay untouched.
 
 ## Worktrees
 

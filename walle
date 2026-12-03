@@ -895,6 +895,12 @@ def tmux(*args):
     return subprocess.run(tmux_argv(*args), capture_output=True, text=True, env=tmux_env())
 
 
+def prefix_label():
+    """The tmux prefix as the hints show it, like tmux.conf's @walle_prefix: ^A, or tmux's name for another key."""
+    key = tmux("show", "-gv", "prefix").stdout.strip() if in_tmux() else ""
+    return "^A" if key in ("", "C-a") else key
+
+
 def self_command():
     return shlex.join([str(Path(__file__).resolve()), "sessions"])
 
@@ -1147,7 +1153,7 @@ HELP = [
     ("^A z", "zoom: only the pane you're in"),
     ("^A x", "close a pane"),
     ("^A d", "detach, keeps running"),
-    ("^A ^A", "start of line (Ctrl-A itself)"),
+    ("^A ^A", "send it through (Ctrl-A: start of line)"),
 ]
 
 
@@ -1270,6 +1276,7 @@ def tui():
     view = {"agent": None, "query": "", "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False}
     palette = {}
     tmux_mode = in_tmux()
+    prefix = prefix_label()
 
     def load():
         view["checked"] = time.time()
@@ -1433,7 +1440,7 @@ def tui():
                 parts = textwrap.wrap(what, room) or [""]
                 if y + len(parts) > bottom - 2:
                     break
-                stdscr.addnstr(y, 2, key, 9, C["key"])
+                stdscr.addnstr(y, 2, key.replace("^A", prefix), 9, C["key"])
                 for part in parts:
                     stdscr.addnstr(y, 12, part, room, C["text"])
                     y += 1
@@ -1671,7 +1678,7 @@ def tui():
                 view["done"] = ("quit", None)
                 return
             elif ch == "q":
-                view["msg"] = "q is off in tmux · ^A [ hides the list"
+                view["msg"] = f"q is off in tmux · {prefix} [ hides the list"
             elif ch in (curses.KEY_DOWN, "j"):
                 view["sel"] = min(len(items) - 1, view["sel"] + 1)
             elif ch in (curses.KEY_UP, "k"):
