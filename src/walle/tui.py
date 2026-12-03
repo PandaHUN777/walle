@@ -1,0 +1,684 @@
+"""The sessions list."""
+
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from .common import HOME, WalleError, age, size
+from .sessions import (
+    SPINNER, STATES, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
+    session_state, tree
+)
+from .worktrees import cleanup_plan, create_worktree, do_cleanup, git_state, repo_root
+from .workspace import (
+    close_session, find_pane, in_tmux, pane_scan, prefix_label, sync_window_names, tmux, tmux_open, tmux_panes
+)
+
+
+MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
+
+
+BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x", "close"), ("del", "delete"),
+       ("/", "search"), ("space", "mark"), ("tab", "filter"), ("?", "more")]
+HELP = [
+    ("↑ ↓  j k", "move"),
+    ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
+    ("n", "new Claude in that folder"),
+    ("t", "new worktree in that repo (ticket or name, then title), Claude in it"),
+    ("s", "shell in that folder: cd anywhere, then run claude"),
+    ("x", "close a running session"),
+    ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions"),
+    ("space", "mark; ⌫ deletes all marked"),
+    ("e", "mark empty sessions"),
+    ("/", "search"),
+    ("tab", "all / claude / cursor"),
+    ("w", "open in a Terminal window"),
+    ("r", "refresh now"),
+    ("", ""),
+    ("✻", "working"),
+    ("!", "needs your OK or an answer"),
+    ("●", "running, waiting for you"),
+    ("", ""),
+    ("⇧← ⇧→", "list <-> Claude"),
+    ("^A space", "last pane"),
+    ("^A [", "hide / show this list"),
+    ("^A ↑", "scroll: ↑ ↓ lines, u d half screen, g G ends, / text ⏎ then n N, q back"),
+    ("^A z", "zoom: only the pane you're in"),
+    ("^A x", "close a pane"),
+    ("^A d", "detach, keeps running"),
+    ("^A ^A", "send it through (Ctrl-A: start of line)"),
+]
+
+
+class SafeScreen:
+    """curses raises when text touches the last cell or the window is tiny; the list just skips that text."""
+
+    def __init__(self, scr):
+        self.scr = scr
+
+    def addnstr(self, y, x, text, n, attr=0):
+        h, w = self.scr.getmaxyx()
+        if n <= 0 or y < 0 or y >= h or x < 0 or x >= w:
+            return
+        try:
+            self.scr.addnstr(y, x, text, min(n, w - x), attr)
+        except Exception:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self.scr, name)
+
+
+def log_error():
+    import traceback
+    path = HOME / ".cache" / "walle" / "errors.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + traceback.format_exc() + "\n")
+    return path
+
+
+def make_palette(curses):
+    """Muted colours for dark backgrounds; falls back to plain attributes on 8-colour terminals."""
+    rich = curses.has_colors() and curses.COLORS >= 256
+    spec = {  # name: (256-colour fg, 8-colour fg, extra attribute[, 256-colour bg, 8-colour bg])
+        "title": (173, curses.COLOR_RED, curses.A_BOLD),
+        "accent": (173, curses.COLOR_RED, curses.A_BOLD),
+        "project": (231, -1, curses.A_BOLD),
+        "chosen": (231, -1, curses.A_BOLD),
+        "text": (252, -1, 0),
+        "soft": (250, -1, 0),
+        "muted": (246, -1, 0),
+        "mark": (147, curses.COLOR_BLUE, 0),
+        "tag": (147, curses.COLOR_BLUE, 0),
+        "note": (173, curses.COLOR_RED, 0),
+        "key": (173, curses.COLOR_RED, curses.A_BOLD),
+        "label": (250, -1, 0),
+        "rule": (239, -1, 0),
+        "branch": (147, curses.COLOR_BLUE, curses.A_BOLD),
+        "dirty": (173, curses.COLOR_RED, 0),
+        "sync": (110, curses.COLOR_CYAN, 0),
+        "staged": (180, curses.COLOR_YELLOW, 0),
+        "deleted": (174, curses.COLOR_RED, 0),
+        "untracked": (250, -1, 0),
+        "conflict": (203, curses.COLOR_RED, curses.A_BOLD),
+        "cost": (223, curses.COLOR_YELLOW, 0),
+        "costly": (173, curses.COLOR_RED, curses.A_BOLD),
+        "alert": (196, curses.COLOR_RED, curses.A_BOLD),
+        "badge": (231, curses.COLOR_WHITE, curses.A_BOLD, 196, curses.COLOR_RED),
+    }
+    out = {}
+    for n, (name, (fg, fg8, attr, *bg)) in enumerate(spec.items(), start=1):
+        if curses.has_colors():
+            curses.init_pair(n, fg if rich else fg8, (bg[0] if rich else bg[1]) if bg else -1)
+            attr |= curses.color_pair(n)
+        elif bg:
+            attr |= curses.A_REVERSE
+        out[name] = attr
+    return out
+
+
+def tui():
+    """Full-screen list. Returns ("resume" | "new" | "start", row) to run in this terminal, or None."""
+    import curses
+    import locale
+
+    locale.setlocale(locale.LC_ALL, "")
+
+    view = {"agent": None, "query": "", "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False}
+    palette = {}
+    tmux_mode = in_tmux()
+    prefix = prefix_label()
+
+    def load():
+        view["checked"] = time.time()
+        sessions = all_sessions()
+        if tmux_mode:
+            # A session sitting in a tmux pane is running, Cursor chats included.
+            panes = tmux_panes()
+            in_panes = {p["ref"] for p in panes if p["ref"]}
+            for x in sessions:
+                if x["ref"] in in_panes:
+                    x["isLive"] = True
+            view["pane_of"] = {x["ref"]: find_pane(x, panes) for x in sessions if x["isLive"]}
+            sync_window_names(sessions)
+            view["due"] = time.time() + 15
+            scan()
+            for x in sessions:
+                if x["ref"] in view["pane_of"] and state_for(x) == "idle":
+                    settle(view["pane_of"][x["ref"]])
+        view["all"] = sessions
+        view["roots"] = project_roots(sessions)
+        view["worktrees"] = listed_worktrees(view["roots"])
+
+    def scan():
+        """Read the panes' hook states, noting when each was first seen; True when the panes themselves changed."""
+        sig, states, view["beside"] = pane_scan()
+        seen, now = view.setdefault("seen", {}), time.time()
+        for pane, state in states.items():
+            if seen.get(pane, (None,))[0] != state:
+                seen[pane] = (state, now)
+        changed, view["sig"], view["states"] = sig != view.get("sig"), sig, states
+        # No hook fires on Esc; the transcript says at once that the turn ended.
+        by_ref, tails = {x["ref"]: x for x in view["all"]}, view.setdefault("tails", {})
+        for ref, pane in view.get("pane_of", {}).items():
+            if states.get(pane) in ("working", "permission", "asking") and ref in by_ref:
+                path = by_ref[ref]["paths"][0]
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if mtime > seen[pane][1] and tails.get(pane) != mtime:
+                    tails[pane] = mtime
+                    if last_turn(path) == "idle":
+                        settle(pane)
+        return changed
+
+    def settle(pane):
+        """Turn a state the hooks left behind into idle, on the pane too, so the window names follow."""
+        if view["states"].get(pane) not in (None, "idle"):
+            tmux("set-option", "-p", "-t", pane, "@walle_state", "idle", ";", "set-option", "-p", "-t", pane, "@walle_main", "idle")
+            view["states"][pane], view["seen"][pane] = "idle", ("idle", time.time())
+
+    def state_for(s):
+        pane = view.get("pane_of", {}).get(s["ref"])
+        hook, since = view["seen"][pane] if pane in view.get("states", {}) else (None, 0)
+        return session_state(s, hook, since, view.get("checked", 0))
+
+    def shown():
+        q = view["query"].lower()
+        sessions = [s for s in view["all"]
+                    if (not view["agent"] or s["agent"] == view["agent"])
+                    and (not q or q in " ".join(str(s.get(k) or "") for k in ("title", "project", "cwd", "branch", "firstPrompt")).lower())]
+        listed = {p: [(n, f) for n, f in wts if not q or q in n.lower()] for p, wts in view.get("worktrees", {}).items()}
+        return tree(sessions, view.get("roots", {}), listed)
+
+    git_cache, git_busy = {}, set()
+
+    def git_for(cwd):
+        """Git state of cwd from the cache, refreshed in the background (untracked files can take a second)."""
+        import threading
+        state, at = git_cache.get(cwd, (None, 0))
+        if cwd and cwd not in git_busy and time.time() - at > 15:
+            git_busy.add(cwd)
+
+            def work():
+                try:
+                    git_cache[cwd] = (git_state(cwd), time.time())
+                finally:
+                    git_busy.discard(cwd)
+            threading.Thread(target=work, daemon=True).start()
+        return state, cwd in git_busy and cwd not in git_cache
+
+    def wait_key(stdscr):
+        """Read one key with no timeout, for questions and the search box."""
+        stdscr.timeout(-1)
+        try:
+            return stdscr.get_wch()
+        finally:
+            stdscr.timeout(1000 if tmux_mode else -1)
+
+    def prompt(stdscr, y, text):
+        """One-line input at row y; Esc cancels (None), ^U clears."""
+        curses.curs_set(1)
+        buf = ""
+        while True:
+            room = stdscr.getmaxyx()[1] - 1
+            shown = text + buf
+            if len(shown) >= room:
+                shown = "…" + shown[-(room - 2):]
+            stdscr.move(y, 0)
+            stdscr.clrtoeol()
+            stdscr.addnstr(y, 0, shown, room)
+            ch = wait_key(stdscr)
+            if ch == "\x15":
+                buf = ""
+                continue
+            if ch in ("\n", "\r"):
+                break
+            if ch == "\x1b":
+                buf = None
+                break
+            if ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                buf = buf[:-1]
+            elif isinstance(ch, str) and ch.isprintable():
+                buf += ch
+        curses.curs_set(0)
+        return buf
+
+    def fit(text, room, selected):
+        """The part of text that fits in room: a cut one ends in "…", a selected one scrolls through once."""
+        over = len(text) - room
+        if over <= 0 or room < 2:
+            return text[:max(0, room)]
+        if selected:
+            t, run = time.time() - view["marquee"][1] - MARQUEE_DELAY, over / MARQUEE_SPEED
+            if t < 0:
+                view["wake"] = min(view["wake"], -t)
+            elif t < run + MARQUEE_HOLD:
+                view["wake"] = min(view["wake"], 1 / MARQUEE_SPEED if t < run else run + MARQUEE_HOLD - t)
+                start = min(over, int(t * MARQUEE_SPEED))
+                return text[start:start + room]
+        return text[:room - 1] + "…"
+
+    def draw(real, items):
+        real.erase()
+        stdscr = SafeScreen(real)
+        h, w = stdscr.getmaxyx()
+        C = palette
+        states = {s["ref"]: state_for(s) for s in items if s["row"] == "session"}
+        view["spinning"] = "working" in states.values()
+        needs = sum(1 for x in states.values() if x in ("permission", "asking"))
+        beside = view.get("beside")
+        shown_ref = next((ref for ref, pane in view.get("pane_of", {}).items() if beside and pane == beside), None)
+        # Header
+        label = {None: "all", "claude": "claude", "cursor": "cursor"}[view["agent"]]
+        stdscr.addnstr(0, 1, "Sessions", w - 2, C["title"])
+        info = f"  {label} · {sum(1 for x in items if x['row'] == 'session')}"
+        if view["query"]:
+            info += f" · “{view['query']}”"
+        if view["marked"]:
+            info += f" · {len(view['marked'])} marked"
+        stdscr.addnstr(0, 9, info, max(0, w - 10), C["muted"])
+        if needs:
+            stdscr.addnstr(0, 9 + len(info), f" · {needs} need{'s' if needs == 1 else ''} you", max(0, w - 10 - len(info)), C["alert"])
+        cols = max(1, (w - 1) // 13)
+        bar_rows = [BAR[i:i + cols] for i in range(0, len(BAR), cols)]
+        bottom = h - len(bar_rows) - 1
+        if view["help"]:
+            import textwrap
+            y, room = 2, max(8, w - 13)
+            for key, what in HELP:
+                parts = textwrap.wrap(what, room) or [""]
+                if y + len(parts) > bottom - 2:
+                    break
+                stdscr.addnstr(y, 2, key.replace("^A", prefix), 9, C["key"])
+                for part in parts:
+                    stdscr.addnstr(y, 12, part, room, C["text"])
+                    y += 1
+            stdscr.addnstr(bottom - 1, 2, "press any key to go back", w - 3, C["muted"])
+            stdscr.refresh()
+            return
+        # Details of the highlighted session, wrapped to the width: folder, then git state, messages and cost
+        def flow(parts, cap):
+            """Lay (text, attr, is_separator) parts into rows of the list's width; separators never start a row."""
+            rows, row, used, room = [], [], 0, max(1, w - 2)
+            for text, attr, sep in parts:
+                if used + len(text) > room and row:
+                    if row[-1][2]:
+                        row.pop()
+                    rows.append(row)
+                    row, used = [], 0
+                if sep and not row:
+                    continue
+                text = text.lstrip() if not row else text
+                while len(text) > room:
+                    rows.append([(text[:room], attr, False)])
+                    text = text[room:]
+                row.append((text, attr, sep))
+                used += len(text)
+            if row and row[-1][2]:
+                row.pop()
+            if row:
+                rows.append(row)
+            return [[(t, a) for t, a, _ in r] for r in rows[:cap]]
+        details = []
+        cur = items[view["sel"]] if items else None
+        if view.get("marquee", (None,))[0] != (cur and cur["ref"]):
+            view["marquee"] = (cur and cur["ref"], time.time())
+        view["wake"] = float("inf")
+        if cur:
+            full = cur["title"] + ("  (this session)" if cur.get("isCurrent") else "")
+            details += flow([(word + " ", C["chosen"], False) for word in full.split()], 3)
+            cwd = (cur["cwd"] or "").replace(str(HOME), "~").rstrip("/")
+            pieces = cwd.split("/") if cwd else []
+            path = [(piece + "/", C["muted"], False) for piece in pieces[:-1]] + ([(pieces[-1], C["text"], False)] if pieces else [("no folder", C["muted"], False)])
+            g, checking = git_for(cur["cwd"])
+            dot = ("  ·  ", C["rule"], True)
+            branch, changes = [], []
+            if g:
+                branch.append((g["branch"], C["branch"], False))
+                if g["ahead"]:
+                    branch.append((f"  ↑{g['ahead']} to push", C["sync"], False))
+                if g["behind"]:
+                    branch.append((f"  ↓{g['behind']} to pull", C["sync"], False))
+                if not g["upstream"] and not g["branch"].startswith("detached"):
+                    branch.append(("  not pushed yet", C["muted"], False))
+                for key, word, colour in (("conflicts", "conflict", "conflict"), ("staged", "staged", "staged"),
+                                          ("modified", "modified", "dirty"), ("deleted", "deleted", "deleted"),
+                                          ("untracked", "untracked", "untracked")):
+                    if g[key]:
+                        plural = "s" if key == "conflicts" and g[key] > 1 else ""
+                        changes += [dot, (f"{g[key]} {word}{plural}", C[colour], False)]
+                if not changes:
+                    changes = [("no local changes", C["muted"], False)]
+            elif checking:
+                branch = [("checking git…", C["muted"], False)]
+            if g and g["gone"]:
+                branch.append(("  gone upstream", C["tag"], False))
+            if cur["row"] == "session":
+                state = states.get(cur["ref"])
+                tone = C["alert"] if state in ("permission", "asking") else C["accent"] if state == "working" else C["soft"]
+                info = ([(STATES[state], tone, False), dot] if state else []) + [(f"{cur['messageCount']} msgs", C["soft"], False)]
+                usd = cur.get("costUSD") or 0
+                if usd:
+                    info += [dot, (f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)]
+            else:
+                info = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False), dot,
+                        ("⌫ removes it" if cur["row"] == "worktree" else "t: new worktree", C["muted"], False)]
+            details += flow(path, 3) + flow(branch, 2) + flow(changes, 2) + flow(info, 2)
+        import textwrap
+        notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4] or [""]
+        # Body: a project row, its sessions, then each worktree row with its sessions indented
+        twins = {}
+        for x in items:
+            if x["row"] == "session":
+                twins[(x["project"], x["title"])] = twins.get((x["project"], x["title"]), 0) + 1
+        body_top, body_h = 2, max(1, bottom - 4 - len(details) - len(notes))
+        at = view["sel"]
+        if at < view["top"]:
+            view["top"] = max(0, at - 1 if at > 0 and items[at - 1]["row"] == "project" else at)
+        elif at >= view["top"] + body_h:
+            view["top"] = at - body_h + 1
+        for row, s in enumerate(items[view["top"]:view["top"] + body_h]):
+            y = body_top + row
+            selected = view["top"] + row == view["sel"]
+            stdscr.addnstr(y, 1, "❯" if selected else " ", 1, C["accent"])
+            if s["row"] == "project":
+                stdscr.addnstr(y, 3, fit(s["title"], w - 4, selected), w - 4, C["project"])
+                continue
+            if s["row"] == "worktree":
+                g, _ = git_for(s["cwd"])
+                name = fit(s["title"], w - 8, selected)
+                stdscr.addnstr(y, 5, "⑂ ", 2, C["tag"])
+                stdscr.addnstr(y, 7, name, w - 8, C["chosen"] if selected else C["text"])
+                x, badges = 7 + len(name), []
+                if g:
+                    dirty = sum(g[k] for k in ("conflicts", "staged", "modified", "deleted", "untracked"))
+                    if dirty:
+                        badges.append((f"  ✎{dirty}", C["dirty"]))
+                    if g["gone"]:
+                        badges.append(("  gone", C["tag"]))
+                if not s["count"]:
+                    badges.append(("  no sessions", C["muted"]))
+                if g and g["branch"] and g["branch"] != name:
+                    badges.append(("  " + g["branch"], C["muted"]))
+                for text, attr in badges:
+                    if x + len(text) > w - 1:
+                        break
+                    stdscr.addnstr(y, x, text, len(text), attr)
+                    x += len(text)
+                continue
+            pad = 2 * s.get("depth", 0)
+            stdscr.addnstr(y, 2, "•" if s["ref"] in view["marked"] else " ", 1, C["mark"])
+            state = states.get(s["ref"])
+            if state == "working":
+                stdscr.addnstr(y, 3, SPINNER[int(time.time() * 4) % len(SPINNER)], 1, C["accent"])
+            elif state in ("permission", "asking"):
+                stdscr.addnstr(y, 3, "!", 1, C["badge"])
+            else:
+                stdscr.addnstr(y, 3, "●" if s["isLive"] else " ", 1, C["muted"])
+            stdscr.addnstr(y, 5 + pad, f"{age(s['lastActivity']):>4}", 4, C["muted"])
+            x = 11 + pad
+            if w >= 90:
+                cost = f"${s['costUSD']:.2f}" if s.get("costUSD") else ""
+                stdscr.addnstr(y, x, f"{s['agent']:<6} {size(s['sizeBytes']):>5} {cost:>8}", 21, C["muted"])
+                x += 23
+            elif s["agent"] == "cursor":
+                stdscr.addnstr(y, x, "cursor ", 7, C["tag"])
+                x += 7
+            this = "  (this session)" if s["isCurrent"] else ""
+            title = s["title"] + this
+            # Labels for look-alike rows, longest first; the title always comes first.
+            labels = []
+            if twins.get((s["project"], s["title"]), 0) > 1:
+                short = f"#{s['id'][:4]}"
+                labels = [f"  {short} · {s['messageCount']} msgs", f"  {short}"] if s["messageCount"] else [f"  (empty) {short}", f"  {short}"]
+            elif s["messageCount"] == 0:
+                labels = ["  (empty)"]
+            # The session shown on the right has an orange title.
+            attr = C["accent"] if s["ref"] == shown_ref else C["chosen"] if selected else (C["text"] if s["isLive"] else C["soft"])
+            room = w - x - 1
+            shown_title = fit(title, room, selected)
+            stdscr.addnstr(y, x, shown_title, len(shown_title), attr)
+            x2, left = x + len(shown_title), room - len(shown_title)
+            extra = next((l for l in labels if len(l) <= left), "")
+            if extra:
+                stdscr.addnstr(y, x2, extra, len(extra), C["muted"])
+        if not items:
+            stdscr.addnstr(body_top, 2, "No sessions." if not view["query"] else "Nothing matches the search.", w - 3, C["muted"])
+        for n, row in enumerate(details):
+            x = 1
+            for text, attr in row:
+                stdscr.addnstr(bottom - 1 - len(notes) - len(details) + n, x, text, len(text), attr)
+                x += len(text)
+        for n, line in enumerate(notes):
+            stdscr.addnstr(bottom - 1 - len(notes) + n, 1, line, w - 2, C["note"])
+        stdscr.addnstr(bottom - 1, 0, "─" * (w - 1), w - 1, C["rule"])
+        for n, row in enumerate(bar_rows):
+            for c, (key, what) in enumerate(row):
+                x = 1 + c * 13
+                stdscr.addnstr(bottom + n, x, key, 5, C["key"])
+                stdscr.addnstr(bottom + n, x + len(key) + 1, what, 12 - len(key) - 1, C["label"])
+        stdscr.addnstr(h - 1, 0, "─" * (w - 1), w - 1, C["rule"])
+        stdscr.refresh()
+        # Redraw soon while a git check runs or a session works, so the result and the spinner show without a key press.
+        wait = 250 if git_busy or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1)
+        if view["wake"] < float("inf"):
+            soon = max(30, int(view["wake"] * 1000) + 1)
+            wait = soon if wait < 0 else min(wait, soon)
+        real.timeout(wait)
+
+    def run(stdscr):
+        curses.curs_set(0)
+        stdscr.keypad(True)
+        if curses.has_colors():
+            curses.use_default_colors()
+        palette.update(make_palette(curses))
+        view["msg"] = "Loading…"
+        draw(stdscr, [])
+        load()
+        view["msg"] = ""
+        # In tmux the list stays open beside the sessions: check the panes every second, reload fully when they change.
+        stdscr.timeout(1000 if tmux_mode else -1)
+        while True:
+            try:
+                step(stdscr)
+                items = view.get("items") or []
+                if items:
+                    view["selref"] = items[min(view["sel"], len(items) - 1)]["ref"]
+            except SystemExit:
+                raise
+            except Exception:
+                # Keep the list alive; the details go to a log file.
+                view["msg"] = f"Something went wrong; details in {log_error()}"
+            if view.get("done"):
+                return None if view["done"][0] == "quit" else view["done"]
+
+    def step(stdscr):
+        if True:
+            items = shown()
+            view["items"] = items
+            refs = [x["ref"] for x in items]
+            if view.get("selref") in refs:
+                view["sel"] = refs.index(view["selref"])
+            view["sel"] = min(view["sel"], max(0, len(items) - 1))
+            draw(stdscr, items)
+            try:
+                ch = stdscr.get_wch()
+            except KeyboardInterrupt:
+                if tmux_mode:
+                    return
+                view["done"] = ("quit", None)
+                return
+            except curses.error:
+                # The scrolling name redraws faster than the panes need checking.
+                if tmux_mode and time.time() - view.get("scanned", 0) >= 0.2:
+                    view["scanned"] = time.time()
+                    if scan() or time.time() >= view.get("due", 0):
+                        load()
+                return
+            view["msg"] = ""
+            h, _ = stdscr.getmaxyx()
+            cur = items[view["sel"]] if items else None
+            if view["help"]:
+                view["help"] = False
+                return
+            if ch == "?":
+                view["help"] = True
+            elif ch in ("q", "\x1b") and not tmux_mode:
+                view["done"] = ("quit", None)
+                return
+            elif ch == "q":
+                view["msg"] = f"q is off in tmux · {prefix} [ hides the list"
+            elif ch in (curses.KEY_DOWN, "j"):
+                view["sel"] = min(len(items) - 1, view["sel"] + 1)
+            elif ch in (curses.KEY_UP, "k"):
+                view["sel"] = max(0, view["sel"] - 1)
+            elif ch == curses.KEY_NPAGE:
+                view["sel"] = min(len(items) - 1, view["sel"] + h - 5)
+            elif ch == curses.KEY_PPAGE:
+                view["sel"] = max(0, view["sel"] - (h - 5))
+            elif ch in (curses.KEY_HOME, "g"):
+                view["sel"] = 0
+            elif ch in (curses.KEY_END, "G"):
+                view["sel"] = max(0, len(items) - 1)
+            elif ch in ("\n", "\r", curses.KEY_ENTER, "o", "n") and cur:
+                new = ch == "n" or cur["row"] != "session"
+                if new and not (cur.get("cwd") and os.path.isdir(cur["cwd"])):
+                    view["msg"] = "That folder is gone; t makes a worktree, s opens a shell."
+                    return
+                if not tmux_mode:
+                    view["done"] = ("new" if new else "resume", cur)
+                    return
+                where = cur["title"] if cur["row"] == "worktree" else cur["project"]
+                view["msg"] = tmux_open(cur, new=new) or ("Started a new session in " + where if new else "")
+                load()
+                if new or not cur["isLive"]:
+                    view["due"] = time.time() + 2.5  # a fresh session shows up in Claude's list a moment later
+            elif ch == "t" and cur:
+                root = cur.get("root") or repo_root(cur.get("cwd"))
+                if not root:
+                    view["msg"] = f"{cur['project']} isn't a git repo; n starts Claude there."
+                    return
+                bar_h = -(-len(BAR) // max(1, (stdscr.getmaxyx()[1] - 1) // 13))
+                spec = prompt(stdscr, h - bar_h - 2, f" {Path(root).name}: ticket or name, title: ")
+                if not spec or not spec.strip():
+                    return
+                view["msg"] = "Creating the worktree…"
+                draw(stdscr, items)
+                try:
+                    wt, label, notes = create_worktree(root, spec)
+                except WalleError as e:
+                    view["msg"] = str(e)
+                    return
+                if not tmux_mode:
+                    view["done"] = ("start", {"cwd": wt, "label": label})
+                    return
+                view["msg"] = tmux_open(None, new=True, cwd=wt, label=label) or " ".join([f"Started “{label}”."] + notes)
+                load()
+                view["selref"], view["due"] = f"worktree:{wt}", time.time() + 2.5
+            elif ch == "x" and cur:
+                if cur["row"] != "session":
+                    view["msg"] = "x closes a session; pick one."
+                    return
+                if not cur["isLive"]:
+                    view["msg"] = "That session isn't running."
+                    return
+                if cur["isCurrent"]:
+                    view["msg"] = "That's the session this list runs in."
+                    return
+                view["msg"] = f"Close “{cur['title'][:36]}”? It stays resumable. y/n"
+                draw(stdscr, items)
+                if wait_key(stdscr) in ("y", "Y"):
+                    view["msg"] = close_session(cur)
+                    time.sleep(0.5)
+                    load()
+                else:
+                    view["msg"] = "Left running."
+            elif ch == "s":
+                if not tmux_mode:
+                    subprocess.run(["open", "-a", "Terminal", cur["cwd"] if cur and cur.get("cwd") and os.path.isdir(cur["cwd"]) else str(HOME)])
+                    view["msg"] = "Opened a Terminal window there."
+                    return
+                view["msg"] = tmux_open(cur, shell=True) or "Shell on the right: cd anywhere, then run claude."
+                load()
+            elif ch == "w" and cur and cur["row"] == "session":
+                try:
+                    cmd_resume(cur, quiet=True)
+                    view["msg"] = f"Opened in a new Terminal window: {cur['title'][:50]}"
+                except (subprocess.CalledProcessError, OSError) as e:
+                    view["msg"] = f"Couldn't open Terminal: {e}"
+            elif ch == " " and cur:
+                if cur["row"] == "session":
+                    view["marked"] ^= {cur["ref"]}
+                view["sel"] = min(len(items) - 1, view["sel"] + 1)
+            elif ch == "e":
+                empty = {s["ref"] for s in items if s["row"] == "session" and s["messageCount"] == 0
+                         and not s["isLive"] and not s["isCurrent"]}
+                view["marked"] |= empty
+                view["msg"] = f"Marked {len(empty)} empty session(s). Press ⌫ to delete them."
+            elif ch in (curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b") and cur and cur["row"] == "worktree" and not view["marked"]:
+                view["msg"] = f"Checking {cur['title']}…"
+                draw(stdscr, items)
+                try:
+                    plan = cleanup_plan(cur["cwd"], view["all"])
+                except WalleError as e:
+                    view["msg"] = str(e)
+                    return
+                view["msg"] = plan["summary"] + " y/n"
+                draw(stdscr, items)
+                if wait_key(stdscr) not in ("y", "Y"):
+                    view["msg"] = "Kept it."
+                    return
+                view["msg"] = f"Removing {plan['name']}…"
+                draw(stdscr, items)
+                try:
+                    view["msg"] = do_cleanup(plan)
+                except WalleError as e:
+                    view["msg"] = str(e)
+                load()
+            elif ch in (curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b") and cur:
+                if cur["row"] == "project" and not view["marked"]:
+                    view["msg"] = "A project stays; ⌫ on a worktree or a session removes that."
+                    return
+                targets = [s for s in items if s["ref"] in view["marked"]] or [cur]
+                blocked = [s for s in targets if s["isLive"] or s["isCurrent"]]
+                todo = [s for s in targets if s not in blocked]
+                if not todo:
+                    view["msg"] = "Running sessions and this session can't be deleted."
+                    return
+                skipped = f" ({len(blocked)} running, skipped)" if blocked else ""
+                one = f"“{todo[0]['title'][:40]}”" if len(todo) == 1 else f"{len(todo)} sessions"
+                view["msg"] = f"Move {one} to the Trash{skipped}? y/n"
+                draw(stdscr, items)
+                if wait_key(stdscr) in ("y", "Y"):
+                    done, errors = move_to_trash(todo)
+                    view["marked"] -= {s["ref"] for s in todo}
+                    load()
+                    view["msg"] = f"Moved {done} session(s) to the Trash." + (f" {errors[0]}" if errors else "")
+                else:
+                    view["msg"] = "Nothing trashed."
+            elif ch == "/":
+                bar_h = -(-len(BAR) // max(1, (stdscr.getmaxyx()[1] - 1) // 13))
+                q = prompt(stdscr, h - bar_h - 2, " search: ")
+                if q is not None:
+                    view["query"], view["sel"], view["top"] = q, 0, 0
+            elif ch == "\t":
+                order = [None, "claude", "cursor"] if any(x["agent"] == "cursor" for x in view["all"]) else [None, "claude"]
+                view["agent"] = order[(order.index(view["agent"]) + 1) % len(order)] if view["agent"] in order else None
+                view["sel"], view["top"] = 0, 0
+            elif ch == "r":
+                view["msg"] = "Loading…"
+                draw(stdscr, items)
+                load()
+                view["msg"] = "Refreshed."
+            elif ch == curses.KEY_RESIZE:
+                pass
+
+    os.environ.setdefault("ESCDELAY", "25")
+    if tmux_mode:
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    return curses.wrapper(run)

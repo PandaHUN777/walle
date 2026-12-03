@@ -1,0 +1,335 @@
+"""walle's tmux workspace: its server, the sessions list pane, Claude's panes and the hooks passed to Claude."""
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .common import HOME
+from .sessions import QUESTION_TOOLS, STATES
+
+
+# The list's width: a share of the window ("20%") or columns ("52"); a share never goes below 36 columns.
+SIDEBAR_WIDTH = os.environ.get("WALLE_WIDTH", "20%")
+SIDEBAR_MIN = 36
+TMUX_SESSION = "walle"
+TMUX_SOCKET = "walle"
+TMUX_CONF = Path(__file__).resolve().parent / "data" / "tmux.conf"
+
+
+PANE = '-t "$TMUX_PANE"'
+
+
+def pane_hook(script, matcher=None):
+    """A Claude hook entry that runs a shell script on Claude's own tmux pane; it does nothing outside tmux."""
+    hook = {"type": "command", "timeout": 5, "command": f'[ -n "$TMUX_PANE" ] || exit 0; {script}; exit 0'}
+    return {"matcher": matcher, "hooks": [hook]} if matcher else {"hooks": [hook]}
+
+
+def set_state(state, main=True):
+    """tmux setting the pane's state, or unsetting it (None); main=True also keeps it as the main agent's state,
+    which a permission prompt (main=False) leaves alone."""
+    if not state:
+        return f"tmux set -pu {PANE} @walle_state \\; set -pu {PANE} @walle_main"
+    return f"tmux set -p {PANE} @walle_state {state}" + (f" \\; set -p {PANE} @walle_main {state}" if main else "")
+
+
+def state_hook(state, matcher=None, main=True):
+    return pane_hook(set_state(state, main), matcher)
+
+
+def tool_hook(state, matcher=None):
+    """A tool event. A sub-agent's (its input has a top-level agent_id) brings back the main agent's state instead:
+    a background sub-agent's tools don't mean Claude works, and its next tool ends its permission prompt."""
+    restore = f'm=$(tmux show -pv {PANE} @walle_main) && [ -n "$m" ] && tmux set -p {PANE} @walle_state "$m"'
+    return pane_hook(f"""case "$(cat)" in *'"agent_id":'*) {restore};; *) {set_state(state)};; esac""", matcher)
+
+
+# Passed with `claude --settings`, so the user's own settings stay untouched. Hooks matching the same event run in
+# parallel, so matchers never overlap; they're synchronous so the states land in the order they happen.
+WALLE_HOOKS = json.dumps({"hooks": {
+    # /clear leaves the old conversation in tmux's history; drop it with the conversation.
+    "SessionStart": [state_hook("idle"), pane_hook(f"tmux clear-history {PANE}", "clear")],
+    "UserPromptSubmit": [state_hook("working")],
+    "PreToolUse": [tool_hook("working", f"^(?!({QUESTION_TOOLS})$)"), tool_hook("asking", f"^({QUESTION_TOOLS})$")],
+    "PostToolUse": [tool_hook("working")],
+    "PostToolUseFailure": [tool_hook("working")],
+    "PermissionRequest": [state_hook("permission", main=False)],
+    "Notification": [state_hook("permission", "permission_prompt|elicitation_dialog|elicitation_url_dialog", main=False)],
+    "Stop": [state_hook("idle")],
+    "StopFailure": [state_hook("idle")],
+    "SessionEnd": [state_hook(None, "prompt_input_exit|logout|other")],
+}})
+
+
+# ---------- tmux ----------
+
+def in_tmux():
+    """True inside walle's own tmux server, not just any tmux."""
+    socket = os.environ.get("TMUX", "").split(",")[0]
+    return bool(socket) and os.path.basename(socket) == TMUX_SOCKET and shutil.which("tmux") is not None
+
+
+def my_pane():
+    return os.environ.get("TMUX_PANE") if in_tmux() else None
+
+
+def walle_bin():
+    """The `walle` command that's running: the installed one or a clone's launcher; under `python -m walle`, the one on PATH."""
+    me = os.path.realpath(sys.argv[0])
+    return me if os.path.basename(me) == "walle" else shutil.which("walle") or me
+
+
+def tmux_env():
+    # Claude Code's own variables would make every Claude started in tmux a "child" that saves no transcript.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("TMUX", "TMUX_PANE")}
+    env["WALLE_BIN"] = walle_bin()
+    return env
+
+
+def tmux_argv(*args):
+    return ["tmux", "-L", TMUX_SOCKET, *(["-f", str(TMUX_CONF)] if TMUX_CONF.is_file() else []), *args]
+
+
+def with_hooks(argv):
+    """argv, plus walle's hooks when it starts Claude (not `claude attach`) in walle's tmux."""
+    if argv[0] == "claude" and argv[1:2] != ["attach"] and in_tmux():
+        return [*argv, "--settings", WALLE_HOOKS]
+    return argv
+
+
+def tmux(*args):
+    return subprocess.run(tmux_argv(*args), capture_output=True, text=True, env=tmux_env())
+
+
+def prefix_label():
+    """The tmux prefix as the hints show it, like tmux.conf's @walle_prefix: ^A, or tmux's name for another key."""
+    key = tmux("show", "-gv", "prefix").stdout.strip() if in_tmux() else ""
+    return "^A" if key in ("", "C-a") else key
+
+
+def self_command():
+    return shlex.join([walle_bin(), "sessions"])
+
+
+def parent_pid(pid):
+    r = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def tmux_panes():
+    fmt = "#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_width}\t#{@agent_session}\t#{@agents_role}"
+    rows = []
+    for line in tmux("list-panes", "-a", "-F", fmt).stdout.splitlines():
+        pane, window, pid, width, ref, role = (line.split("\t") + [""] * 6)[:6]
+        rows.append({"pane": pane, "window": window, "pid": pid, "width": int(width or 0), "ref": ref, "role": role})
+    return rows
+
+
+def sync_window_names(sessions):
+    """Name every tmux window after the session it holds; panes move between windows when swapped."""
+    titles = {x["ref"]: x["title"] for x in sessions}
+    fmt = "#{window_id}\t#{pane_id}\t#{@agent_session}\t#{@agents_role}\t#{pane_current_command}\t#{window_name}\t#{pane_pid}"
+    rows = [(line.split("\t") + [""] * 7)[:7]
+            for line in tmux("list-panes", "-s", "-t", my_pane() or f"={TMUX_SESSION}:", "-F", fmt).stdout.splitlines()]
+    if any(not ref and role != "sidebar" for _, _, ref, role, *_ in rows):
+        by_pid = {}
+        for x in sessions:
+            if x.get("isLive") and x.get("pid"):
+                by_pid[str(x["pid"])] = by_pid[parent_pid(x["pid"])] = x["ref"]
+        rows = [(w, p, ref or by_pid.get(pid, ""), role, c, n, pid) for w, p, ref, role, c, n, pid in rows]
+    windows = {}
+    for window, pane, ref, role, command, name, _ in rows:
+        windows.setdefault(window, {"name": name, "panes": []})["panes"].append((ref, role, command))
+    for window, w in windows.items():
+        held = [p for p in w["panes"] if p[1] != "sidebar"]
+        if not held:
+            want = "walle"
+        else:
+            ref, _, command = held[0]
+            want = titles.get(ref) or ("shell" if command in ("zsh", "bash", "sh", "fish") else command or "shell")
+        want = want[:30]
+        if want != w["name"]:
+            tmux("rename-window", "-t", window, want)
+
+
+def pane_scan():
+    """One cheap look at this tmux session's panes: a fingerprint that changes when one opens, closes, moves or
+    restarts, {pane: state} as walle's hooks left it, and the pane shown beside the list."""
+    fmt = "#{pane_id} #{window_id} #{pane_pid} #{@agent_session}\t#{@walle_state}\t#{pane_width}"
+    me, sig, states, panes = my_pane(), [], {}, []
+    for line in tmux("list-panes", "-s", "-t", me or f"={TMUX_SESSION}:", "-F", fmt).stdout.splitlines():
+        head, state, width = (line.split("\t") + ["", ""])[:3]
+        pane, window = (head.split(" ") + [""])[:2]
+        sig.append(head)
+        if state:
+            states[pane] = state
+        panes.append((pane, window, int(width or 0)))
+    my_window = next((w for p, w, _ in panes if p == me), None)
+    beside = [(width, p) for p, w, width in panes if w == my_window and p != me]
+    return "\n".join(sig), states, max(beside)[1] if beside else None
+
+
+def find_pane(s, panes):
+    pane = next((p["pane"] for p in panes if p["ref"] == s["ref"]), None)
+    if pane is None and s.get("pid"):
+        # Started outside the list (another pane, `walle new`): find its pane by process.
+        pids = {str(s["pid"]), parent_pid(s["pid"])}
+        pane = next((p["pane"] for p in panes if p["pid"] in pids), None)
+    return pane
+
+
+def close_session(s):
+    """Stop a running session; its conversation stays and can be resumed. Returns a message."""
+    if in_tmux():
+        panes = tmux_panes()
+        pane = find_pane(s, panes)
+        if pane:
+            me = my_pane()
+            my_window = next((p["window"] for p in panes if p["pane"] == me), None)
+            if next((p["window"] for p in panes if p["pane"] == pane), None) == my_window:
+                # Shown beside the list: put a shell in its place so the layout stays.
+                tmux("respawn-pane", "-k", "-t", pane, os.environ.get("SHELL", "/bin/zsh"))
+                tmux("clear-history", "-t", pane)
+                tmux("set-option", "-p", "-u", "-t", pane, "@agent_session")
+                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state", ";", "set-option", "-p", "-u", "-t", pane, "@walle_main")
+            else:
+                tmux("kill-pane", "-t", pane)
+            return f"Closed “{s['title'][:40]}”."
+    if s["agent"] == "claude" and s.get("kind") == "background":
+        r = subprocess.run(["claude", "stop", s["id"]], capture_output=True, text=True)
+        return f"Stopped “{s['title'][:40]}”." if r.returncode == 0 else f"claude stop failed: {(r.stderr or r.stdout).strip()[:120]}"
+    if s.get("pid"):
+        import signal
+        try:
+            os.kill(int(s["pid"]), signal.SIGHUP)
+            return f"Closed “{s['title'][:40]}” (it ran in another terminal window)."
+        except (OSError, ValueError) as e:
+            return f"Couldn't close it: {e}"
+    return "Couldn't find where that session runs."
+
+
+def tmux_open(s, new=False, shell=False, cwd=None, label=None):
+    """Show session s in the pane right of the list; new=True starts Claude in its folder, shell=True a shell there.
+    cwd and label override the folder and name the new Claude session (`claude -n`)."""
+    me = my_pane()
+    panes = tmux_panes()
+    my_window = next((p["window"] for p in panes if p["pane"] == me), None)
+    others = [p for p in panes if p["window"] == my_window and p["pane"] != me]
+    main = max(others, key=lambda p: p["width"])["pane"] if others else None
+    cwd = cwd or (s["cwd"] if s and s.get("cwd") and os.path.isdir(s["cwd"]) else str(HOME))
+    existing = None if new or shell else find_pane(s, panes)
+    if existing is None and shell:
+        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", "shell", "-c", cwd)
+        existing = r.stdout.strip()
+        if not existing:
+            return f"tmux couldn't start a shell: {r.stderr.strip()[:150]}"
+    if existing is None:
+        if new:
+            argv, name = (["claude", "-n", label], label) if label else (["claude"], f"new: {s['project']}")
+        elif s["agent"] == "claude" and s.get("kind") == "background" and s["isLive"]:
+            # Already running in Claude's background service: connect to it instead of starting a copy.
+            argv, name = ["claude", "attach", s["id"]], s["title"]
+        elif s["agent"] == "claude":
+            argv, name = ["claude", "--resume", s["id"]], s["title"]
+        else:
+            argv, name = ["cursor-agent", "--resume", s["id"]], s["title"]
+        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(with_hooks(argv)))
+        existing = r.stdout.strip()
+        if not existing:
+            return f"tmux couldn't start it: {r.stderr.strip()[:150]}"
+    if existing == me:
+        return "That's this pane."
+    if not new and not shell:
+        tmux("set-option", "-p", "-t", existing, "@agent_session", s["ref"])
+    if main is None:
+        tmux("join-pane", "-h", "-s", existing, "-t", me)
+        tmux("resize-pane", "-t", me, "-x", str(side_width(my_window)))
+    elif existing != main:
+        tmux("swap-pane", "-d", "-s", existing, "-t", main)
+    tmux("select-pane", "-t", existing)
+    return ""
+
+
+def side_width(window):
+    if not SIDEBAR_WIDTH.endswith("%"):
+        return int(SIDEBAR_WIDTH)
+    total = int(tmux("display-message", "-p", "-t", window, "#{window_width}").stdout.strip() or 200)
+    return max(SIDEBAR_MIN, round(total * float(SIDEBAR_WIDTH[:-1]) / 100))
+
+
+def ensure_sidebar(window):
+    """Put the list on the left of `window` (moving it if it's elsewhere) and focus it."""
+    panes = tmux_panes()
+    sidebar = next((p for p in panes if p["role"] == "sidebar"), None)
+    if sidebar and sidebar["window"] == window:
+        tmux("select-pane", "-t", sidebar["pane"])
+        return
+    left = next((p["pane"] for p in panes if p["window"] == window), None)
+    if sidebar:
+        tmux("join-pane", "-h", "-b", "-f", "-l", str(side_width(window)), "-s", sidebar["pane"], "-t", left)
+        tmux("select-pane", "-t", sidebar["pane"])
+        return
+    r = tmux("split-window", "-h", "-b", "-f", "-l", str(side_width(window)), "-t", left, "-c", str(HOME),
+             "-P", "-F", "#{pane_id}", self_command())
+    pane = r.stdout.strip()
+    tmux("set-option", "-p", "-t", pane, "@agents_role", "sidebar")
+    tmux("set-option", "-p", "-t", pane, "remain-on-exit", "off")
+    tmux("select-pane", "-t", pane)
+
+
+def cmd_tmux():
+    if not shutil.which("tmux"):
+        raise SystemExit("walle: tmux isn't installed (brew install tmux)")
+    if tmux("has-session", "-t", f"={TMUX_SESSION}").returncode != 0:
+        start = Path(os.environ.get("WALLE_START") or os.getcwd()).expanduser()
+        cols, rows = shutil.get_terminal_size((200, 50))
+        tmux("new-session", "-d", "-s", TMUX_SESSION, "-n", "walle", "-x", str(cols), "-y", str(rows),
+             "-c", str(start if start.is_dir() else HOME))
+    window = tmux("display-message", "-p", "-t", f"={TMUX_SESSION}:", "#{window_id}").stdout.strip()
+    ensure_sidebar(window)
+    if in_tmux():
+        os.execvpe("tmux", tmux_argv("switch-client", "-t", f"={TMUX_SESSION}"), tmux_env())
+    os.execvpe("tmux", tmux_argv("attach-session", "-t", f"={TMUX_SESSION}"), tmux_env())
+
+
+def cmd_fit():
+    """Give every sessions list its width back after the terminal window was resized."""
+    for p in tmux_panes():
+        if p["role"] == "sidebar" and p["width"] != side_width(p["window"]):
+            tmux("resize-pane", "-t", p["pane"], "-x", str(side_width(p["window"])))
+
+
+def cmd_sidebar(window=None):
+    """Show the list on the left of the window, or hide it if it's already there."""
+    if not window and not in_tmux():
+        raise SystemExit("walle: sidebar only works inside the workspace; run `walle`")
+    window = window or tmux("display-message", "-p", "#{window_id}").stdout.strip()
+    sidebar = next((p for p in tmux_panes() if p["role"] == "sidebar"), None)
+    if sidebar and sidebar["window"] == window and len([p for p in tmux_panes() if p["window"] == window]) > 1:
+        tmux("kill-pane", "-t", sidebar["pane"])
+    else:
+        ensure_sidebar(window)
+
+
+def cmd_stop(yes):
+    """Stop walle's tmux server with everything in it; the conversations stay and can be resumed."""
+    r = tmux("list-panes", "-a", "-F", "#{@agents_role}\t#{@walle_state}\t#{window_name}\t#{pane_current_command}")
+    if r.returncode != 0:
+        return print("walle isn't running.")
+    panes = [(line.split("\t") + [""] * 4)[:4] for line in r.stdout.splitlines()]
+    # Claudes started by walle report their state through its hooks; for anything else, what runs in the pane.
+    rows = [(STATES.get(state, command or "?"), name) for role, state, name, command in panes if role != "sidebar"]
+    if rows and not yes:
+        working = sum(what == STATES["working"] for what, _ in rows)
+        print(f"walle runs {len(rows)} pane(s)" + (f", {working} of them working:" if working else ":"))
+        width = max(len(what) for what, _ in rows)
+        for what, name in rows:
+            print(f"  {what:<{width}}  {name}")
+        if input("Stop them all? The sessions stay resumable. [y/N] ").strip().lower() != "y":
+            return print("Left running.")
+    tmux("kill-server")
+    print("Stopped walle.")

@@ -1,0 +1,185 @@
+"""Run Claude Code in tmux and git worktrees; list, resume and trash Claude Code and Cursor CLI sessions.
+
+  walle                      open (or reattach) the workspace: the sessions list on the left, Claude on the right
+  walle sessions             the sessions list on its own, in this terminal
+  walle list [--json] [--agent claude|cursor] [--project TEXT]
+  walle resume ID [--print]
+  walle trash ID... [--yes]
+  walle prune [--empty] [--older-than 30d] [--project TEXT] [--agent A] [--yes]
+  walle new [TICKET|name [title...]] [--no-start]
+                             Claude in a worktree <repo>/.worktrees/<name> of the repo you're in
+                             (created if needed); without a name or outside git, Claude right here
+  walle clean NAME|PATH [--yes]
+                             remove a worktree with its DerivedData and sessions (to the Trash);
+                             its branch goes too if merged or gone upstream
+  walle sidebar              show or hide the list on the left of the current tmux window
+  walle stop [--yes]         stop the workspace and every Claude and shell in it; the sessions stay resumable
+
+ID is `claude:<uuid>`, `cursor:<uuid>`, or a unique prefix of the uuid.
+Trashed sessions go to the macOS Trash, so they can be restored from Finder.
+
+Environment: WALLE_BRANCH_PREFIX (default "feature/"), WALLE_START (folder the workspace starts in,
+default the current one), WALLE_WIDTH (list width, default 20%), WALLE_DERIVED_DATA_ROOT (default
+Xcode's DerivedData location).
+"""
+
+import argparse
+import json
+import os
+import shlex
+import sys
+import time
+
+from .common import HOME, WalleError, parse_duration, sh_quote
+from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash
+from .worktrees import cleanup_plan, create_worktree, do_cleanup, inside, repo_root
+from .workspace import cmd_fit, cmd_sidebar, cmd_stop, cmd_tmux, with_hooks
+from .tui import tui
+
+
+def interactive():
+    if not sys.stdout.isatty():
+        return table(all_sessions())
+    picked = tui()
+    if not picked:
+        return
+    what, s = picked
+    if what in ("new", "start"):
+        return start_claude(s["cwd"], s.get("label"))
+    command, cwd = resume_command(s)
+    if s["cwd"] and not cwd:
+        print(f"note: {s['cwd']} no longer exists; starting from your home folder", file=sys.stderr)
+    os.chdir(cwd or HOME)
+    if s["agent"] == "claude" and s.get("kind") == "background" and s["isLive"]:
+        argv = ["claude", "attach", s["id"]]
+    else:
+        argv = ["claude", "--resume", s["id"]] if s["agent"] == "claude" else ["cursor-agent", "--resume", s["id"]]
+    print(f"$ cd {cwd or HOME} && {shlex.join(argv)}")
+    os.execvp(argv[0], with_hooks(argv))
+
+
+def start_claude(cwd, label=None):
+    """Replace walle with a new Claude session in cwd, named label."""
+    cwd = cwd if cwd and os.path.isdir(cwd) else str(HOME)
+    argv = ["claude", "-n", label] if label else ["claude"]
+    os.chdir(cwd)
+    print(f"$ cd {sh_quote(cwd)} && {shlex.join(argv)}")
+    os.execvp(argv[0], with_hooks(argv))
+
+
+def cmd_new(words, no_start):
+    here = os.getcwd()
+    if not words:
+        if no_start:
+            raise SystemExit("walle: --no-start needs a ticket or name")
+        return start_claude(here)
+    root = repo_root(here)
+    if not root:
+        print("walle: not in a git repo, so no worktree; starting Claude here", file=sys.stderr)
+        return start_claude(here, " ".join(words))
+    try:
+        wt, label, notes = create_worktree(root, " ".join(words))
+    except WalleError as e:
+        raise SystemExit(f"walle: {e}")
+    print(f"{wt.replace(str(HOME), '~')}: " + " ".join(notes))
+    if not no_start:
+        start_claude(wt, label)
+
+
+def cmd_clean(target, yes):
+    folder = target if os.path.isdir(target) and ("/" in target or target in (".", "..")) else None
+    if not folder:
+        root = repo_root(os.getcwd())
+        if not root:
+            raise SystemExit("walle: run it inside the repo, or pass the worktree's path")
+        folder = os.path.join(root, ".worktrees", target)
+    try:
+        plan = cleanup_plan(os.path.abspath(folder), all_sessions())
+    except WalleError as e:
+        raise SystemExit(f"walle: {e}")
+    print(plan["summary"])
+    for c in plan["caches"]:
+        print(f"  DerivedData {c}")
+    for s in plan["sessions"]:
+        print(f"  session {s['ref']}  {s['title'][:60]}")
+    if not yes and input("[y/N] ").strip().lower() != "y":
+        return print("Kept it.")
+    try:
+        print(do_cleanup(plan))
+    except WalleError as e:
+        raise SystemExit(f"walle: {e}")
+    if inside(os.environ.get("PWD", ""), plan["wt"]):
+        print(f"Your shell is still in the removed folder: cd {sh_quote(plan['root'])}")
+
+
+def main():
+    if len(sys.argv) == 1:
+        return cmd_tmux()
+    ap = argparse.ArgumentParser(prog="walle", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("list")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--agent", choices=["claude", "cursor"])
+    p.add_argument("--project")
+    p = sub.add_parser("resume")
+    p.add_argument("id")
+    p.add_argument("--print", action="store_true", help="print the command instead of opening Terminal")
+    p = sub.add_parser("trash")
+    p.add_argument("ids", nargs="+")
+    p.add_argument("--yes", action="store_true")
+    p = sub.add_parser("prune")
+    p.add_argument("--empty", action="store_true", help="sessions without a single prompt")
+    p.add_argument("--older-than")
+    p.add_argument("--project")
+    p.add_argument("--agent", choices=["claude", "cursor"])
+    p.add_argument("--yes", action="store_true", help="trash them; without it, only print")
+    p = sub.add_parser("new", help="Claude in a worktree <repo>/.worktrees/<name> of this repo (plain Claude without a name)")
+    p.add_argument("words", nargs="*", metavar="TICKET|name [title]")
+    p.add_argument("--no-start", action="store_true", help="only prepare the worktree")
+    p = sub.add_parser("clean", help="remove a worktree with its DerivedData, sessions and (if merged) branch")
+    p.add_argument("target", metavar="NAME|PATH")
+    p.add_argument("--yes", action="store_true")
+    sub.add_parser("sessions", help="the sessions list on its own, in this terminal")
+    sp = sub.add_parser("sidebar", help="show or hide the list on the left of the current tmux window (^A [)")
+    sp.add_argument("window", nargs="?", help="tmux window id; the current one by default")
+    sub.add_parser("fit", help="set the list back to its width (tmux runs it when the window resizes)")
+    p = sub.add_parser("stop", help="stop the workspace and everything running in it; sessions stay resumable")
+    p.add_argument("--yes", action="store_true")
+    a = ap.parse_args()
+
+    if a.cmd == "sessions":
+        return interactive()
+    if a.cmd == "sidebar":
+        return cmd_sidebar(a.window)
+    if a.cmd == "fit":
+        return cmd_fit()
+    if a.cmd == "new":
+        return cmd_new(a.words, a.no_start)
+    if a.cmd == "clean":
+        return cmd_clean(a.target, a.yes)
+    if a.cmd == "stop":
+        return cmd_stop(a.yes)
+
+    if a.cmd == "list":
+        sessions = all_sessions(a.agent, a.project)
+        if a.json:
+            json.dump(sessions, sys.stdout)
+            print()
+        else:
+            table(sessions)
+    elif a.cmd == "resume":
+        cmd_resume(find(all_sessions(), a.id), a.print)
+    elif a.cmd == "trash":
+        sessions = all_sessions()
+        trash([find(sessions, i) for i in a.ids], a.yes)
+    elif a.cmd == "prune":
+        if not (a.empty or a.older_than):
+            raise SystemExit("walle: prune needs --empty and/or --older-than")
+        cutoff = time.time() * 1000 - parse_duration(a.older_than) * 1000 if a.older_than else None
+        picked = [s for s in all_sessions(a.agent, a.project)
+                  if (not a.empty or s["messageCount"] == 0) and (cutoff is None or s["lastActivity"] < cutoff)]
+        if not a.yes:
+            table(picked, empty_worktrees=False)
+            print(f"\n{len(picked)} session(s) would be trashed. Add --yes to trash them.")
+        else:
+            trash(picked, yes=True)
