@@ -84,7 +84,7 @@ walle --help                   # everything else: resume, trash, prune
 |---|---|
 | `Shift ←` `Shift →` | switch between the list and Claude |
 | `Ctrl-A ↑` | scroll mode, 3 lines up |
-| `↑` `↓` / `u` `d` / `g` `G` | in scroll mode: 3 lines / half a screen / top or bottom |
+| `↑` `↓` / `u` `d` / `g` `G` | in scroll mode: a line / half a screen / top or bottom |
 | `/` text `⏎`, then `n` `N` | in scroll mode: search up (it jumps as you type), then older / newer match |
 | `q` | leave scroll mode; it stays on at the bottom until then |
 | drag | copy to the clipboard; scrolled up, the selection stays until `q` |
