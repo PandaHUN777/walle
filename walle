@@ -61,28 +61,45 @@ STATES = {"working": "working", "permission": "needs your OK", "asking": "asks y
 SPINNER = "·✢✳✶✻✽✻✶✳✢"  # Claude's own, there and back
 
 
-def pane_hook(action, matcher=None):
-    """A Claude hook entry that runs `tmux <action>` on Claude's own pane; it does nothing outside tmux."""
-    hook = {"type": "command", "timeout": 5, "command": f'[ -n "$TMUX_PANE" ] && tmux {action}; exit 0'}
+PANE = '-t "$TMUX_PANE"'
+
+
+def pane_hook(script, matcher=None):
+    """A Claude hook entry that runs a shell script on Claude's own tmux pane; it does nothing outside tmux."""
+    hook = {"type": "command", "timeout": 5, "command": f'[ -n "$TMUX_PANE" ] || exit 0; {script}; exit 0'}
     return {"matcher": matcher, "hooks": [hook]} if matcher else {"hooks": [hook]}
 
 
-def state_hook(state, matcher=None):
-    action = f'set -p -t "$TMUX_PANE" @walle_state {state}' if state else 'set -pu -t "$TMUX_PANE" @walle_state'
-    return pane_hook(action, matcher)
+def set_state(state, main=True):
+    """tmux setting the pane's state, or unsetting it (None); main=True also keeps it as the main agent's state,
+    which a permission prompt (main=False) leaves alone."""
+    if not state:
+        return f"tmux set -pu {PANE} @walle_state \\; set -pu {PANE} @walle_main"
+    return f"tmux set -p {PANE} @walle_state {state}" + (f" \\; set -p {PANE} @walle_main {state}" if main else "")
+
+
+def state_hook(state, matcher=None, main=True):
+    return pane_hook(set_state(state, main), matcher)
+
+
+def tool_hook(state, matcher=None):
+    """A tool event. A sub-agent's (its input has a top-level agent_id) brings back the main agent's state instead:
+    a background sub-agent's tools don't mean Claude works, and its next tool ends its permission prompt."""
+    restore = f'm=$(tmux show -pv {PANE} @walle_main) && [ -n "$m" ] && tmux set -p {PANE} @walle_state "$m"'
+    return pane_hook(f"""case "$(cat)" in *'"agent_id":'*) {restore};; *) {set_state(state)};; esac""", matcher)
 
 
 # Passed with `claude --settings`, so the user's own settings stay untouched. Hooks matching the same event run in
 # parallel, so matchers never overlap; they're synchronous so the states land in the order they happen.
 WALLE_HOOKS = json.dumps({"hooks": {
     # /clear leaves the old conversation in tmux's history; drop it with the conversation.
-    "SessionStart": [state_hook("idle"), pane_hook('clear-history -t "$TMUX_PANE"', "clear")],
+    "SessionStart": [state_hook("idle"), pane_hook(f"tmux clear-history {PANE}", "clear")],
     "UserPromptSubmit": [state_hook("working")],
-    "PreToolUse": [state_hook("working", f"^(?!({QUESTION_TOOLS})$)"), state_hook("asking", f"^({QUESTION_TOOLS})$")],
-    "PostToolUse": [state_hook("working")],
-    "PostToolUseFailure": [state_hook("working")],
-    "PermissionRequest": [state_hook("permission")],
-    "Notification": [state_hook("permission", "permission_prompt|elicitation_dialog|elicitation_url_dialog")],
+    "PreToolUse": [tool_hook("working", f"^(?!({QUESTION_TOOLS})$)"), tool_hook("asking", f"^({QUESTION_TOOLS})$")],
+    "PostToolUse": [tool_hook("working")],
+    "PostToolUseFailure": [tool_hook("working")],
+    "PermissionRequest": [state_hook("permission", main=False)],
+    "Notification": [state_hook("permission", "permission_prompt|elicitation_dialog|elicitation_url_dialog", main=False)],
     "Stop": [state_hook("idle")],
     "StopFailure": [state_hook("idle")],
     "SessionEnd": [state_hook(None, "prompt_input_exit|logout|other")],
@@ -960,7 +977,7 @@ def close_session(s):
                 tmux("respawn-pane", "-k", "-t", pane, os.environ.get("SHELL", "/bin/zsh"))
                 tmux("clear-history", "-t", pane)
                 tmux("set-option", "-p", "-u", "-t", pane, "@agent_session")
-                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state")
+                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state", ";", "set-option", "-p", "-u", "-t", pane, "@walle_main")
             else:
                 tmux("kill-pane", "-t", pane)
             return f"Closed “{s['title'][:40]}”."
@@ -1279,7 +1296,7 @@ def tui():
     def settle(pane):
         """Turn a state the hooks left behind into idle, on the pane too, so the window names follow."""
         if view["states"].get(pane) not in (None, "idle"):
-            tmux("set-option", "-p", "-t", pane, "@walle_state", "idle")
+            tmux("set-option", "-p", "-t", pane, "@walle_state", "idle", ";", "set-option", "-p", "-t", pane, "@walle_main", "idle")
             view["states"][pane], view["seen"][pane] = "idle", ("idle", time.time())
 
     def state_for(s):
