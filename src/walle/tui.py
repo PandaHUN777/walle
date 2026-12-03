@@ -398,7 +398,8 @@ def tui():
                     extra += [gap, (f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)]
             else:
                 lead = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False)]
-                extra = [("⌫ removes it" if cur["row"] == "worktree" else "t: new worktree", C["muted"], False)]
+                wts = sum(1 for x in items if x["row"] == "worktree" and x["project"] == cur["project"]) if cur["row"] == "project" else 0
+                extra = [(f"{wts} worktree{'s' if wts != 1 else ''}", C["muted"], False)] if wts else []
             details += flow(folder_line(cur), 3) + flow(branch + changes, 2) + spread(lead, extra)
         import textwrap
         notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4] or [""]
