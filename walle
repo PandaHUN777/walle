@@ -14,6 +14,7 @@
                              remove a worktree with its DerivedData and sessions (to the Trash);
                              its branch goes too if merged or gone upstream
   walle sidebar              show or hide the list on the left of the current tmux window
+  walle stop [--yes]         stop the workspace and every Claude and shell in it; the sessions stay resumable
 
 ID is `claude:<uuid>`, `cursor:<uuid>`, or a unique prefix of the uuid.
 Trashed sessions go to the macOS Trash, so they can be restored from Finder.
@@ -61,28 +62,45 @@ STATES = {"working": "working", "permission": "needs your OK", "asking": "asks y
 SPINNER = "·✢✳✶✻✽✻✶✳✢"  # Claude's own, there and back
 
 
-def pane_hook(action, matcher=None):
-    """A Claude hook entry that runs `tmux <action>` on Claude's own pane; it does nothing outside tmux."""
-    hook = {"type": "command", "timeout": 5, "command": f'[ -n "$TMUX_PANE" ] && tmux {action}; exit 0'}
+PANE = '-t "$TMUX_PANE"'
+
+
+def pane_hook(script, matcher=None):
+    """A Claude hook entry that runs a shell script on Claude's own tmux pane; it does nothing outside tmux."""
+    hook = {"type": "command", "timeout": 5, "command": f'[ -n "$TMUX_PANE" ] || exit 0; {script}; exit 0'}
     return {"matcher": matcher, "hooks": [hook]} if matcher else {"hooks": [hook]}
 
 
-def state_hook(state, matcher=None):
-    action = f'set -p -t "$TMUX_PANE" @walle_state {state}' if state else 'set -pu -t "$TMUX_PANE" @walle_state'
-    return pane_hook(action, matcher)
+def set_state(state, main=True):
+    """tmux setting the pane's state, or unsetting it (None); main=True also keeps it as the main agent's state,
+    which a permission prompt (main=False) leaves alone."""
+    if not state:
+        return f"tmux set -pu {PANE} @walle_state \\; set -pu {PANE} @walle_main"
+    return f"tmux set -p {PANE} @walle_state {state}" + (f" \\; set -p {PANE} @walle_main {state}" if main else "")
+
+
+def state_hook(state, matcher=None, main=True):
+    return pane_hook(set_state(state, main), matcher)
+
+
+def tool_hook(state, matcher=None):
+    """A tool event. A sub-agent's (its input has a top-level agent_id) brings back the main agent's state instead:
+    a background sub-agent's tools don't mean Claude works, and its next tool ends its permission prompt."""
+    restore = f'm=$(tmux show -pv {PANE} @walle_main) && [ -n "$m" ] && tmux set -p {PANE} @walle_state "$m"'
+    return pane_hook(f"""case "$(cat)" in *'"agent_id":'*) {restore};; *) {set_state(state)};; esac""", matcher)
 
 
 # Passed with `claude --settings`, so the user's own settings stay untouched. Hooks matching the same event run in
 # parallel, so matchers never overlap; they're synchronous so the states land in the order they happen.
 WALLE_HOOKS = json.dumps({"hooks": {
     # /clear leaves the old conversation in tmux's history; drop it with the conversation.
-    "SessionStart": [state_hook("idle"), pane_hook('clear-history -t "$TMUX_PANE"', "clear")],
+    "SessionStart": [state_hook("idle"), pane_hook(f"tmux clear-history {PANE}", "clear")],
     "UserPromptSubmit": [state_hook("working")],
-    "PreToolUse": [state_hook("working", f"^(?!({QUESTION_TOOLS})$)"), state_hook("asking", f"^({QUESTION_TOOLS})$")],
-    "PostToolUse": [state_hook("working")],
-    "PostToolUseFailure": [state_hook("working")],
-    "PermissionRequest": [state_hook("permission")],
-    "Notification": [state_hook("permission", "permission_prompt|elicitation_dialog|elicitation_url_dialog")],
+    "PreToolUse": [tool_hook("working", f"^(?!({QUESTION_TOOLS})$)"), tool_hook("asking", f"^({QUESTION_TOOLS})$")],
+    "PostToolUse": [tool_hook("working")],
+    "PostToolUseFailure": [tool_hook("working")],
+    "PermissionRequest": [state_hook("permission", main=False)],
+    "Notification": [state_hook("permission", "permission_prompt|elicitation_dialog|elicitation_url_dialog", main=False)],
     "Stop": [state_hook("idle")],
     "StopFailure": [state_hook("idle")],
     "SessionEnd": [state_hook(None, "prompt_input_exit|logout|other")],
@@ -960,7 +978,7 @@ def close_session(s):
                 tmux("respawn-pane", "-k", "-t", pane, os.environ.get("SHELL", "/bin/zsh"))
                 tmux("clear-history", "-t", pane)
                 tmux("set-option", "-p", "-u", "-t", pane, "@agent_session")
-                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state")
+                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state", ";", "set-option", "-p", "-u", "-t", pane, "@walle_main")
             else:
                 tmux("kill-pane", "-t", pane)
             return f"Closed “{s['title'][:40]}”."
@@ -1078,6 +1096,26 @@ def cmd_sidebar(window=None):
         tmux("kill-pane", "-t", sidebar["pane"])
     else:
         ensure_sidebar(window)
+
+
+def cmd_stop(yes):
+    """Stop walle's tmux server with everything in it; the conversations stay and can be resumed."""
+    r = tmux("list-panes", "-a", "-F", "#{@agents_role}\t#{@walle_state}\t#{window_name}\t#{pane_current_command}")
+    if r.returncode != 0:
+        return print("walle isn't running.")
+    panes = [(line.split("\t") + [""] * 4)[:4] for line in r.stdout.splitlines()]
+    # Claudes started by walle report their state through its hooks; for anything else, what runs in the pane.
+    rows = [(STATES.get(state, command or "?"), name) for role, state, name, command in panes if role != "sidebar"]
+    if rows and not yes:
+        working = sum(what == STATES["working"] for what, _ in rows)
+        print(f"walle runs {len(rows)} pane(s)" + (f", {working} of them working:" if working else ":"))
+        width = max(len(what) for what, _ in rows)
+        for what, name in rows:
+            print(f"  {what:<{width}}  {name}")
+        if input("Stop them all? The sessions stay resumable. [y/N] ").strip().lower() != "y":
+            return print("Left running.")
+    tmux("kill-server")
+    print("Stopped walle.")
 
 
 BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x", "close"), ("del", "delete"),
@@ -1279,7 +1317,7 @@ def tui():
     def settle(pane):
         """Turn a state the hooks left behind into idle, on the pane too, so the window names follow."""
         if view["states"].get(pane) not in (None, "idle"):
-            tmux("set-option", "-p", "-t", pane, "@walle_state", "idle")
+            tmux("set-option", "-p", "-t", pane, "@walle_state", "idle", ";", "set-option", "-p", "-t", pane, "@walle_main", "idle")
             view["states"][pane], view["seen"][pane] = "idle", ("idle", time.time())
 
     def state_for(s):
@@ -1866,6 +1904,8 @@ def main():
     sp = sub.add_parser("sidebar", help="show or hide the list on the left of the current tmux window (^A [)")
     sp.add_argument("window", nargs="?", help="tmux window id; the current one by default")
     sub.add_parser("fit", help="set the list back to its width (tmux runs it when the window resizes)")
+    p = sub.add_parser("stop", help="stop the workspace and everything running in it; sessions stay resumable")
+    p.add_argument("--yes", action="store_true")
     a = ap.parse_args()
 
     if a.cmd == "sessions":
@@ -1878,6 +1918,8 @@ def main():
         return cmd_new(a.words, a.no_start)
     if a.cmd == "clean":
         return cmd_clean(a.target, a.yes)
+    if a.cmd == "stop":
+        return cmd_stop(a.yes)
 
     if a.cmd == "list":
         sessions = all_sessions(a.agent, a.project)
