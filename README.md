@@ -158,7 +158,7 @@ Xcode and `xcodebuild` already keep DerivedData per folder. fastlane projects of
 - [x] Split it into a `src/walle/` package: `common`, `sessions`, `worktrees`, `workspace` (tmux), `tui` and `cli`, with `tmux.conf` and `load.sh` in `data/`; `./walle` runs it from a clone
 - [x] `pyproject.toml` with the `walle` command and no dependencies, so it installs with `uv tool install` from GitHub
 - [x] Move only, no behaviour changes, in one commit
-- [ ] `tests/` with pytest, starting with worktree create and clean
+- [x] `tests/` with pytest, starting with worktree create and clean
 
 ## Development
 
