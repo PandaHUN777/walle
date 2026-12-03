@@ -331,17 +331,37 @@ def tui():
             if row:
                 rows.append(row)
             return [[(t, a) for t, a, _ in r] for r in rows[:cap]]
+        def spread(left, right):
+            """left at the start of the row and right at its end; both flowed on when they don't fit side by side."""
+            lw, rw, room = sum(len(x[0]) for x in left), sum(len(x[0]) for x in right), max(1, w - 2)
+            if not left or lw + 3 + rw > room:
+                return flow(left + ([("   ", C["rule"], True)] if left else []) + right, 2)
+            return [[(x[0], x[1]) for x in left] + [(" " * (room - lw - rw), C["rule"])] + [(x[0], x[1]) for x in right]]
+
+        def folder_line(cur):
+            """The folder, only where the list doesn't already say it: a project or worktree, a session in a
+            subfolder of its heading's folder, or one whose folder is gone."""
+            cwd = (cur["cwd"] or "").rstrip("/")
+            gone = bool(cwd) and not os.path.isdir(cwd)
+            if cur["row"] == "session" and cwd and not gone:
+                heading = cur.get("worktreePath") or view.get("roots", {}).get(cur["project"]) or headings.get(cur["project"])
+                if heading and heading.rstrip("/") == cwd:
+                    return []
+            pieces = cwd.replace(str(HOME), "~").split("/") if cwd else []
+            if not pieces:
+                return [("no folder", C["muted"], False)]
+            return ([(piece + "/", C["muted"], False) for piece in pieces[:-1]] + [(pieces[-1], C["text"], False)]
+                    + ([("  gone", C["tag"], False)] if gone else []))
+
+        headings = {x["project"]: x["cwd"] for x in items if x["row"] == "project"}
         details = []
         cur = items[view["sel"]] if items else None
         if view.get("marquee", (None,))[0] != (cur and cur["ref"]):
             view["marquee"] = (cur and cur["ref"], time.time())
         view["wake"] = float("inf")
         if cur:
-            cwd = (cur["cwd"] or "").replace(str(HOME), "~").rstrip("/")
-            pieces = cwd.split("/") if cwd else []
-            path = [(piece + "/", C["muted"], False) for piece in pieces[:-1]] + ([(pieces[-1], C["text"], False)] if pieces else [("no folder", C["muted"], False)])
             g, checking = git_for(cur["cwd"])
-            dot = ("  ·  ", C["rule"], True)
+            gap = ("  ", C["rule"], True)
             branch, changes = [], []
             if g:
                 branch.append((g["branch"], C["branch"], False))
@@ -355,22 +375,31 @@ def tui():
                                           ("modified", "✎", "dirty"), ("deleted", "✘", "deleted"),
                                           ("untracked", "?", "untracked")):
                     if g[key]:
-                        changes += [("  ", C["rule"], True), (f"{icon}{g[key]}", C[colour], False)]
+                        changes += [gap, (f"{icon}{g[key]}", C[colour], False)]
             elif checking:
                 branch = [("checking git…", C["muted"], False)]
             if g and g["gone"]:
                 branch.append(("  gone upstream", C["tag"], False))
+            if branch:
+                branch = [("⎇ ", C["muted"], False)] + branch
             if cur["row"] == "session":
                 state = states.get(cur["ref"])
-                tone = C["alert"] if state in ("permission", "asking") else C["accent"] if state == "working" else C["soft"]
-                info = ([(STATES[state], tone, False), dot] if state else []) + [(f"{cur['messageCount']} msgs", C["soft"], False)]
+                if state == "working":
+                    lead = [(SPINNER[int(time.time() * 4) % len(SPINNER)] + " ", C["accent"], False), (STATES[state], C["accent"], False)]
+                elif state in ("permission", "asking"):
+                    lead = [("!", C["badge"], False), (" " + STATES[state], C["alert"], False)]
+                elif state:
+                    lead = [("● ", C["muted"], False), (STATES[state], C["soft"], False)]
+                else:
+                    lead = []
                 usd = cur.get("costUSD") or 0
+                extra = [(f"{cur['messageCount']} msgs", C["muted"], False)]
                 if usd:
-                    info += [dot, (f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)]
+                    extra += [gap, (f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)]
             else:
-                info = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False), dot,
-                        ("⌫ removes it" if cur["row"] == "worktree" else "t: new worktree", C["muted"], False)]
-            details += flow(path, 3) + flow(branch + changes, 2) + flow(info, 2)
+                lead = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False)]
+                extra = [("⌫ removes it" if cur["row"] == "worktree" else "t: new worktree", C["muted"], False)]
+            details += flow(folder_line(cur), 3) + flow(branch + changes, 2) + spread(lead, extra)
         import textwrap
         notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4] or [""]
         # Body: a project row, its sessions, then each worktree row with its sessions indented
