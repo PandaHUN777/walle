@@ -54,6 +54,9 @@ WORKTREE_PATTERNS = [
     re.compile(r"/\.cursor/worktrees/(?P<repo>[^/]+)/(?P<wt>[^/]+)"),
 ]
 TICKET = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$", re.I)
+# Claude's /clear leaves the old conversation in tmux's history; this hook drops it with the conversation.
+CLEAR_HISTORY_HOOK = json.dumps({"hooks": {"SessionStart": [{"matcher": "clear", "hooks": [
+    {"type": "command", "command": '[ -n "$TMUX_PANE" ] && tmux clear-history -t "$TMUX_PANE"; exit 0'}]}]}})
 
 
 def where_of(cwd):
@@ -762,6 +765,13 @@ def tmux_argv(*args):
     return ["tmux", "-L", TMUX_SOCKET, *(["-f", str(TMUX_CONF)] if TMUX_CONF.is_file() else []), *args]
 
 
+def with_hooks(argv):
+    """argv, plus walle's hooks when it starts Claude (not `claude attach`) in walle's tmux."""
+    if argv[0] == "claude" and argv[1:2] != ["attach"] and in_tmux():
+        return [*argv, "--settings", CLEAR_HISTORY_HOOK]
+    return argv
+
+
 def tmux(*args):
     return subprocess.run(tmux_argv(*args), capture_output=True, text=True, env=tmux_env())
 
@@ -837,6 +847,7 @@ def close_session(s):
             if next((p["window"] for p in panes if p["pane"] == pane), None) == my_window:
                 # Shown beside the list: put a shell in its place so the layout stays.
                 tmux("respawn-pane", "-k", "-t", pane, os.environ.get("SHELL", "/bin/zsh"))
+                tmux("clear-history", "-t", pane)
                 tmux("set-option", "-p", "-u", "-t", pane, "@agent_session")
             else:
                 tmux("kill-pane", "-t", pane)
@@ -879,7 +890,7 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None):
             argv, name = ["claude", "--resume", s["id"]], s["title"]
         else:
             argv, name = ["cursor-agent", "--resume", s["id"]], s["title"]
-        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(argv))
+        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(with_hooks(argv)))
         existing = r.stdout.strip()
         if not existing:
             return f"tmux couldn't start it: {r.stderr.strip()[:150]}"
@@ -1591,7 +1602,7 @@ def interactive():
     else:
         argv = ["claude", "--resume", s["id"]] if s["agent"] == "claude" else ["cursor-agent", "--resume", s["id"]]
     print(f"$ cd {cwd or HOME} && {shlex.join(argv)}")
-    os.execvp(argv[0], argv)
+    os.execvp(argv[0], with_hooks(argv))
 
 
 def start_claude(cwd, label=None):
@@ -1600,7 +1611,7 @@ def start_claude(cwd, label=None):
     argv = ["claude", "-n", label] if label else ["claude"]
     os.chdir(cwd)
     print(f"$ cd {sh_quote(cwd)} && {shlex.join(argv)}")
-    os.execvp(argv[0], argv)
+    os.execvp(argv[0], with_hooks(argv))
 
 
 def cmd_new(words, no_start):

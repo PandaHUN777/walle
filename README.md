@@ -87,7 +87,7 @@ walle --help                   # everything else: resume, trash, prune
 
 The status bar shows the time and what the whole workspace uses: CPU per core (100% is one full core, as in Activity Monitor) and memory, for every Claude, shell and the list together.
 
-The prefix is `Ctrl-A`, because Claude Code uses `Ctrl-B`. walle starts Claude with its classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`), so the conversation is in tmux's history, where scroll mode and search can reach it.
+The prefix is `Ctrl-A`, because Claude Code uses `Ctrl-B`. walle starts Claude with its classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`), so the conversation is in tmux's history, where scroll mode and search can reach it. `/clear` clears that history too: walle passes Claude a `SessionStart` hook with `--settings`, so your own settings stay untouched.
 
 ## Worktrees
 
@@ -124,10 +124,10 @@ Xcode and `xcodebuild` already keep DerivedData per folder. fastlane projects of
 
 ## Further development
 
-**Scrollback memory.** tmux keeps each pane's history in memory only, about 0.7 KB a line, so a full 50,000-line Claude pane is ~35 MB: small next to Claude itself (~700 MB), and it costs no CPU. Logging it to files (`pipe-pane`) isn't worth it: the output is full of escape codes and spinner redraws, and Claude already saves the whole conversation in its transcript, which `walle resume` reopens.
-- [ ] Clear a pane's scrollback when walle reuses it (`x` leaves Claude's output behind the new shell)
-- [ ] Lower the default `history-limit` to 10,000 lines (~7 MB a pane); older output stays in the transcript
-- [ ] `Ctrl-A k` to clear the current pane
+**Scrollback memory.** tmux keeps each pane's history in memory only, about 1.3 KB a line, so a full 10,000-line pane is ~13 MB: small next to Claude itself (~700 MB), and it costs no CPU. Clearing a pane caps its growth, but macOS gets little of the memory back: tmux reuses it for new output. Logging history to files (`pipe-pane`) isn't worth it: the output is full of escape codes and spinner redraws, and Claude already saves the whole conversation in its transcript, which `walle resume` reopens.
+- [x] Clear a pane's scrollback when walle reuses it (`x` left Claude's output behind the new shell)
+- [x] Clear it on Claude's `/clear`, with a `SessionStart` hook passed with `claude --settings`
+- [x] Lower the default `history-limit` to 10,000 lines; older output stays in the transcript
 
 **Session state.** Today `●` only means "running".
 - [ ] Show working (spinner), needs permission, and waiting for you
