@@ -83,7 +83,7 @@ walle --help                   # everything else: resume, trash, prune
 | Key | Does |
 |---|---|
 | `Shift ←` `Shift →` | switch between the list and Claude |
-| `Ctrl-A ↑` | scroll mode, 3 lines up |
+| `Ctrl-A k` | scroll mode, 3 lines up |
 | `↑` `↓` / `k` `j` / `u` `d` / `g` `G` | in scroll mode: a line / 3 lines, like a wheel notch (`Shift ↑` `↓` too, outside Apple Terminal) / half a screen / top or bottom |
 | `/` text `⏎`, then `n` `N` | in scroll mode: search up (it jumps as you type), then older / newer match |
 | `q` | leave scroll mode; it stays on at the bottom until then |
