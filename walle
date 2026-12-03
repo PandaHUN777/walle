@@ -39,7 +39,7 @@ HOME = Path.home()
 CLAUDE = HOME / ".claude"
 CURSOR = HOME / ".cursor"
 CACHE = HOME / ".cache" / "walle" / "claude-index.json"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 CURRENT = os.environ.get("CLAUDE_CODE_SESSION_ID")
 # The list's width: a share of the window ("20%") or columns ("52"); a share never goes below 36 columns.
 SIDEBAR_WIDTH = os.environ.get("WALLE_WIDTH", "20%")
@@ -54,9 +54,39 @@ WORKTREE_PATTERNS = [
     re.compile(r"/\.cursor/worktrees/(?P<repo>[^/]+)/(?P<wt>[^/]+)"),
 ]
 TICKET = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$", re.I)
-# Claude's /clear leaves the old conversation in tmux's history; this hook drops it with the conversation.
-CLEAR_HISTORY_HOOK = json.dumps({"hooks": {"SessionStart": [{"matcher": "clear", "hooks": [
-    {"type": "command", "command": '[ -n "$TMUX_PANE" ] && tmux clear-history -t "$TMUX_PANE"; exit 0'}]}]}})
+QUESTION_TOOLS = "AskUserQuestion|ExitPlanMode"
+TURN_ENDS = ("turn_duration", "stop_hook_summary", "local_command")
+# What a running session is doing, for its mark in the list and in the tmux window names.
+STATES = {"working": "working", "permission": "needs your OK", "asking": "asks you", "idle": "waiting for you"}
+SPINNER = "·✢✳✶✻✽✻✶✳✢"  # Claude's own, there and back
+
+
+def pane_hook(action, matcher=None):
+    """A Claude hook entry that runs `tmux <action>` on Claude's own pane; it does nothing outside tmux."""
+    hook = {"type": "command", "timeout": 5, "command": f'[ -n "$TMUX_PANE" ] && tmux {action}; exit 0'}
+    return {"matcher": matcher, "hooks": [hook]} if matcher else {"hooks": [hook]}
+
+
+def state_hook(state, matcher=None):
+    action = f'set -p -t "$TMUX_PANE" @walle_state {state}' if state else 'set -pu -t "$TMUX_PANE" @walle_state'
+    return pane_hook(action, matcher)
+
+
+# Passed with `claude --settings`, so the user's own settings stay untouched. Hooks matching the same event run in
+# parallel, so matchers never overlap; they're synchronous so the states land in the order they happen.
+WALLE_HOOKS = json.dumps({"hooks": {
+    # /clear leaves the old conversation in tmux's history; drop it with the conversation.
+    "SessionStart": [state_hook("idle"), pane_hook('clear-history -t "$TMUX_PANE"', "clear")],
+    "UserPromptSubmit": [state_hook("working")],
+    "PreToolUse": [state_hook("working", f"^(?!({QUESTION_TOOLS})$)"), state_hook("asking", f"^({QUESTION_TOOLS})$")],
+    "PostToolUse": [state_hook("working")],
+    "PostToolUseFailure": [state_hook("working")],
+    "PermissionRequest": [state_hook("permission")],
+    "Notification": [state_hook("permission", "permission_prompt|elicitation_dialog|elicitation_url_dialog")],
+    "Stop": [state_hook("idle")],
+    "StopFailure": [state_hook("idle")],
+    "SessionEnd": [state_hook(None, "prompt_input_exit|logout|other")],
+}})
 
 
 def where_of(cwd):
@@ -105,9 +135,50 @@ def text_of(content):
 
 # ---------- Claude ----------
 
+def turn_state(o):
+    """What a transcript entry says Claude does next: 'working', 'tool' (a tool runs or waits for your OK),
+    'asking' (a question or plan for you), 'idle', or None when it doesn't tell."""
+    msg = o.get("message") or {}
+    content = msg.get("content")
+    parts = [p for p in content if isinstance(p, dict)] if isinstance(content, list) else [{"type": "text", "text": content or ""}]
+    if o["type"] == "assistant":
+        if msg.get("stop_reason") == "end_turn":
+            return "idle"
+        tools = [p.get("name") for p in parts if p.get("type") == "tool_use"]
+        return ("asking" if set(tools) & set(QUESTION_TOOLS.split("|")) else "tool") if tools else "working"
+    if o.get("isMeta"):
+        return None
+    text = " ".join(str(p.get("text") or "") for p in parts)
+    if text.startswith("[Request interrupted") or "<local-command-stdout>" in text:
+        return "idle"
+    return None if text.startswith("<command-name>") else "working"
+
+
+def last_turn(path, size=65536):
+    """turn_state of the transcript's last entry that tells, read from the end of the file only."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - size))
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    for raw in reversed(lines):
+        try:
+            o = json.loads(raw)
+        except ValueError:
+            continue
+        if o.get("type") == "system" and o.get("subtype") in TURN_ENDS:
+            return "idle"
+        if o.get("type") in ("user", "assistant") and not o.get("isSidechain"):
+            state = turn_state(o)
+            if state:
+                return state
+    return None
+
+
 def parse_claude(path):
     info = {"cwd": None, "branch": None, "firstPrompt": None, "aiTitle": None, "name": None, "custom": None,
-            "messages": 0, "costUSD": None, "startedAt": None}
+            "messages": 0, "costUSD": None, "startedAt": None, "turn": None}
     with open(path, "rb") as f:
         for raw in f:
             try:
@@ -128,6 +199,9 @@ def parse_claude(path):
                         info["firstPrompt"] = info["firstPrompt"] or text[:300]
                 elif t == "assistant":
                     info["messages"] += 1
+                info["turn"] = turn_state(o) or info["turn"]
+            elif t == "system" and o.get("subtype") in TURN_ENDS:
+                info["turn"] = "idle"
             elif t == "ai-title":
                 info["aiTitle"] = o.get("aiTitle") or info["aiTitle"]
             elif t == "agent-name":
@@ -150,13 +224,14 @@ def iso_ms(text):
 
 
 def claude_live():
-    """sessionId -> (status, pid, kind); status 'busy', 'idle', ... or 'exited' for finished background ones."""
+    """sessionId -> (status, pid, kind, waitingFor); status 'busy', 'waiting', 'idle', ... or 'exited' for finished background ones."""
     try:
         out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=20).stdout
         rows = json.loads(out or "[]")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {}
-    return {r["sessionId"]: (r.get("status") or "running", r.get("pid"), r.get("kind")) for r in rows if r.get("sessionId")}
+    return {r["sessionId"]: (r.get("status") or "running", r.get("pid"), r.get("kind"), r.get("waitingFor"))
+            for r in rows if r.get("sessionId")}
 
 
 def claude_sessions():
@@ -186,7 +261,7 @@ def claude_sessions():
             # No folder in the transcript yet: Claude's folder name for the project still ends with it.
             slug = path.parent.name
             project = slug.rsplit("-Projects-", 1)[-1] if "-Projects-" in slug else slug.strip("-").rsplit("-", 1)[-1]
-        status, pid, kind = live.get(sid, (None, None, None))
+        status, pid, kind, waiting_for = live.get(sid, (None, None, None, None))
         sessions.append({
             "agent": "claude", "id": sid, "ref": f"claude:{sid}",
             "title": info.get("custom") or info["name"] or info["aiTitle"] or info["firstPrompt"] or "(no prompt)",
@@ -196,7 +271,7 @@ def claude_sessions():
             "lastActivity": int(st.st_mtime * 1000), "sizeBytes": st.st_size + sum(dir_size(p) if p.is_dir() else p.stat().st_size for p in extra),
             "messageCount": info["messages"], "costUSD": info["costUSD"],
             "status": status, "pid": pid, "kind": kind, "isLive": status not in (None, "exited", "completed", "stopped", "done"),
-            "isCurrent": sid == CURRENT, "paths": [str(path)] + [str(p) for p in extra],
+            "waitingFor": waiting_for, "turn": info.get("turn"), "isCurrent": sid == CURRENT, "paths": [str(path)] + [str(p) for p in extra],
         })
     try:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
@@ -204,6 +279,31 @@ def claude_sessions():
     except OSError:
         pass
     return sessions
+
+
+def session_state(s, hook=None, since=0, checked=0):
+    """A running session's key in STATES, or None when nothing tells. hook is the state walle's hooks left on its
+    pane, first seen at since; checked is when Claude's own status was read."""
+    if not s["isLive"]:
+        return None
+    turn, status = s.get("turn"), s.get("status")
+    if hook in STATES:
+        # No hook fires on Esc: the transcript's "[Request interrupted…]", or Claude going idle, ends the state.
+        if hook != "idle" and turn == "idle" and s["lastActivity"] / 1000 > since:
+            return "idle"
+        if hook == "working" and status == "idle" and checked > since + 5:
+            return "idle"
+        return hook
+    if status == "waiting" or s.get("waitingFor"):
+        return "asking" if "input" in str(s.get("waitingFor")) else "permission"
+    if turn == "asking":
+        return "asking"
+    if status == "busy":
+        return "working"
+    if status == "idle":
+        # Idle in the middle of a tool call: the call waits for your OK.
+        return "permission" if turn == "tool" else "idle"
+    return {"working": "working", "tool": "working", "idle": "idle"}.get(turn)
 
 
 # ---------- Cursor ----------
@@ -460,7 +560,7 @@ def table(sessions, empty_worktrees=True):
         elif r["row"] == "worktree":
             print(f"    ⑂ {r['title']}" + ("" if r["count"] else "  (no sessions)"))
         else:
-            mark = "●" if r["isLive"] else " "
+            mark = {"working": "✻", "permission": "!", "asking": "!"}.get(session_state(r), "●" if r["isLive"] else " ")
             cost = f" ${r['costUSD']:.2f}" if r.get("costUSD") else ""
             pad = "  " * r["depth"]
             print(f"  {pad}{mark} {r['agent']:<6} {age(r['lastActivity']):>4} {size(r['sizeBytes']):>5}{cost}  {r['title'][:70]}")
@@ -768,7 +868,7 @@ def tmux_argv(*args):
 def with_hooks(argv):
     """argv, plus walle's hooks when it starts Claude (not `claude attach`) in walle's tmux."""
     if argv[0] == "claude" and argv[1:2] != ["attach"] and in_tmux():
-        return [*argv, "--settings", CLEAR_HISTORY_HOOK]
+        return [*argv, "--settings", WALLE_HOOKS]
     return argv
 
 
@@ -821,10 +921,21 @@ def sync_window_names(sessions):
             tmux("rename-window", "-t", window, want)
 
 
-def pane_signature():
-    """Cheap fingerprint of this tmux session's panes; changes when one opens, closes, moves or restarts."""
-    fmt = "#{pane_id} #{window_id} #{pane_pid} #{@agent_session}"
-    return tmux("list-panes", "-s", "-t", my_pane() or f"={TMUX_SESSION}:", "-F", fmt).stdout
+def pane_scan():
+    """One cheap look at this tmux session's panes: a fingerprint that changes when one opens, closes, moves or
+    restarts, {pane: state} as walle's hooks left it, and the pane shown beside the list."""
+    fmt = "#{pane_id} #{window_id} #{pane_pid} #{@agent_session}\t#{@walle_state}\t#{pane_width}"
+    me, sig, states, panes = my_pane(), [], {}, []
+    for line in tmux("list-panes", "-s", "-t", me or f"={TMUX_SESSION}:", "-F", fmt).stdout.splitlines():
+        head, state, width = (line.split("\t") + ["", ""])[:3]
+        pane, window = (head.split(" ") + [""])[:2]
+        sig.append(head)
+        if state:
+            states[pane] = state
+        panes.append((pane, window, int(width or 0)))
+    my_window = next((w for p, w, _ in panes if p == me), None)
+    beside = [(width, p) for p, w, width in panes if w == my_window and p != me]
+    return "\n".join(sig), states, max(beside)[1] if beside else None
 
 
 def find_pane(s, panes):
@@ -849,6 +960,7 @@ def close_session(s):
                 tmux("respawn-pane", "-k", "-t", pane, os.environ.get("SHELL", "/bin/zsh"))
                 tmux("clear-history", "-t", pane)
                 tmux("set-option", "-p", "-u", "-t", pane, "@agent_session")
+                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state")
             else:
                 tmux("kill-pane", "-t", pane)
             return f"Closed “{s['title'][:40]}”."
@@ -985,6 +1097,10 @@ HELP = [
     ("w", "open in a Terminal window"),
     ("r", "refresh now"),
     ("", ""),
+    ("✻", "working"),
+    ("!", "needs your OK or an answer"),
+    ("●", "running, waiting for you"),
+    ("", ""),
     ("⇧← ⇧→", "list <-> Claude"),
     ("^A space", "last pane"),
     ("^A [", "hide / show this list"),
@@ -1068,7 +1184,7 @@ def git_state(cwd, timeout=5):
 def make_palette(curses):
     """Muted colours for dark backgrounds; falls back to plain attributes on 8-colour terminals."""
     rich = curses.has_colors() and curses.COLORS >= 256
-    spec = {  # name: (256-colour fg, 8-colour fg, extra attribute)
+    spec = {  # name: (256-colour fg, 8-colour fg, extra attribute[, 256-colour bg, 8-colour bg])
         "title": (173, curses.COLOR_RED, curses.A_BOLD),
         "accent": (173, curses.COLOR_RED, curses.A_BOLD),
         "project": (231, -1, curses.A_BOLD),
@@ -1076,7 +1192,6 @@ def make_palette(curses):
         "text": (252, -1, 0),
         "soft": (250, -1, 0),
         "muted": (246, -1, 0),
-        "live": (173, curses.COLOR_RED, 0),
         "mark": (147, curses.COLOR_BLUE, 0),
         "tag": (147, curses.COLOR_BLUE, 0),
         "note": (173, curses.COLOR_RED, 0),
@@ -1092,12 +1207,16 @@ def make_palette(curses):
         "conflict": (203, curses.COLOR_RED, curses.A_BOLD),
         "cost": (223, curses.COLOR_YELLOW, 0),
         "costly": (173, curses.COLOR_RED, curses.A_BOLD),
+        "alert": (196, curses.COLOR_RED, curses.A_BOLD),
+        "badge": (231, curses.COLOR_WHITE, curses.A_BOLD, 196, curses.COLOR_RED),
     }
     out = {}
-    for n, (name, (fg, fg8, attr)) in enumerate(spec.items(), start=1):
+    for n, (name, (fg, fg8, attr, *bg)) in enumerate(spec.items(), start=1):
         if curses.has_colors():
-            curses.init_pair(n, fg if rich else fg8, -1)
+            curses.init_pair(n, fg if rich else fg8, (bg[0] if rich else bg[1]) if bg else -1)
             attr |= curses.color_pair(n)
+        elif bg:
+            attr |= curses.A_REVERSE
         out[name] = attr
     return out
 
@@ -1114,18 +1233,59 @@ def tui():
     tmux_mode = in_tmux()
 
     def load():
+        view["checked"] = time.time()
         sessions = all_sessions()
         if tmux_mode:
             # A session sitting in a tmux pane is running, Cursor chats included.
-            in_panes = {p["ref"] for p in tmux_panes() if p["ref"]}
+            panes = tmux_panes()
+            in_panes = {p["ref"] for p in panes if p["ref"]}
             for x in sessions:
                 if x["ref"] in in_panes:
                     x["isLive"] = True
+            view["pane_of"] = {x["ref"]: find_pane(x, panes) for x in sessions if x["isLive"]}
             sync_window_names(sessions)
-            view["sig"], view["due"] = pane_signature(), time.time() + 15
+            view["due"] = time.time() + 15
+            scan()
+            for x in sessions:
+                if x["ref"] in view["pane_of"] and state_for(x) == "idle":
+                    settle(view["pane_of"][x["ref"]])
         view["all"] = sessions
         view["roots"] = project_roots(sessions)
         view["worktrees"] = listed_worktrees(view["roots"])
+
+    def scan():
+        """Read the panes' hook states, noting when each was first seen; True when the panes themselves changed."""
+        sig, states, view["beside"] = pane_scan()
+        seen, now = view.setdefault("seen", {}), time.time()
+        for pane, state in states.items():
+            if seen.get(pane, (None,))[0] != state:
+                seen[pane] = (state, now)
+        changed, view["sig"], view["states"] = sig != view.get("sig"), sig, states
+        # No hook fires on Esc; the transcript says at once that the turn ended.
+        by_ref, tails = {x["ref"]: x for x in view["all"]}, view.setdefault("tails", {})
+        for ref, pane in view.get("pane_of", {}).items():
+            if states.get(pane) in ("working", "permission", "asking") and ref in by_ref:
+                path = by_ref[ref]["paths"][0]
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if mtime > seen[pane][1] and tails.get(pane) != mtime:
+                    tails[pane] = mtime
+                    if last_turn(path) == "idle":
+                        settle(pane)
+        return changed
+
+    def settle(pane):
+        """Turn a state the hooks left behind into idle, on the pane too, so the window names follow."""
+        if view["states"].get(pane) not in (None, "idle"):
+            tmux("set-option", "-p", "-t", pane, "@walle_state", "idle")
+            view["states"][pane], view["seen"][pane] = "idle", ("idle", time.time())
+
+    def state_for(s):
+        pane = view.get("pane_of", {}).get(s["ref"])
+        hook, since = view["seen"][pane] if pane in view.get("states", {}) else (None, 0)
+        return session_state(s, hook, since, view.get("checked", 0))
 
     def shown():
         q = view["query"].lower()
@@ -1193,6 +1353,11 @@ def tui():
         stdscr = SafeScreen(real)
         h, w = stdscr.getmaxyx()
         C = palette
+        states = {s["ref"]: state_for(s) for s in items if s["row"] == "session"}
+        view["spinning"] = "working" in states.values()
+        needs = sum(1 for x in states.values() if x in ("permission", "asking"))
+        beside = view.get("beside")
+        shown_ref = next((ref for ref, pane in view.get("pane_of", {}).items() if beside and pane == beside), None)
         # Header
         label = {None: "all", "claude": "claude", "cursor": "cursor"}[view["agent"]]
         stdscr.addnstr(0, 1, "Sessions", w - 2, C["title"])
@@ -1202,6 +1367,8 @@ def tui():
         if view["marked"]:
             info += f" · {len(view['marked'])} marked"
         stdscr.addnstr(0, 9, info, max(0, w - 10), C["muted"])
+        if needs:
+            stdscr.addnstr(0, 9 + len(info), f" · {needs} need{'s' if needs == 1 else ''} you", max(0, w - 10 - len(info)), C["alert"])
         cols = max(1, (w - 1) // 13)
         bar_rows = [BAR[i:i + cols] for i in range(0, len(BAR), cols)]
         bottom = h - len(bar_rows) - 1
@@ -1274,7 +1441,9 @@ def tui():
             if g and g["gone"]:
                 branch.append(("  gone upstream", C["tag"], False))
             if cur["row"] == "session":
-                info = [(f"{cur['messageCount']} msgs", C["soft"], False)]
+                state = states.get(cur["ref"])
+                tone = C["alert"] if state in ("permission", "asking") else C["accent"] if state == "working" else C["soft"]
+                info = ([(STATES[state], tone, False), dot] if state else []) + [(f"{cur['messageCount']} msgs", C["soft"], False)]
                 usd = cur.get("costUSD") or 0
                 if usd:
                     info += [dot, (f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)]
@@ -1326,7 +1495,13 @@ def tui():
                 continue
             pad = 2 * s.get("depth", 0)
             stdscr.addnstr(y, 2, "•" if s["ref"] in view["marked"] else " ", 1, C["mark"])
-            stdscr.addnstr(y, 3, "●" if s["isLive"] else " ", 1, C["live"])
+            state = states.get(s["ref"])
+            if state == "working":
+                stdscr.addnstr(y, 3, SPINNER[int(time.time() * 4) % len(SPINNER)], 1, C["accent"])
+            elif state in ("permission", "asking"):
+                stdscr.addnstr(y, 3, "!", 1, C["badge"])
+            else:
+                stdscr.addnstr(y, 3, "●" if s["isLive"] else " ", 1, C["muted"])
             stdscr.addnstr(y, 5 + pad, f"{age(s['lastActivity']):>4}", 4, C["muted"])
             x = 11 + pad
             if w >= 90:
@@ -1345,7 +1520,8 @@ def tui():
                 labels = [f"  {short} · {s['messageCount']} msgs", f"  {short}"] if s["messageCount"] else [f"  (empty) {short}", f"  {short}"]
             elif s["messageCount"] == 0:
                 labels = ["  (empty)"]
-            attr = C["chosen"] if selected else (C["text"] if s["isLive"] else C["soft"])
+            # The session shown on the right has an orange title.
+            attr = C["accent"] if s["ref"] == shown_ref else C["chosen"] if selected else (C["text"] if s["isLive"] else C["soft"])
             room = w - x - 1
             shown_title = title[:room]
             stdscr.addnstr(y, x, shown_title, len(shown_title), attr)
@@ -1370,8 +1546,8 @@ def tui():
                 stdscr.addnstr(bottom + n, x + len(key) + 1, what, 12 - len(key) - 1, C["label"])
         stdscr.addnstr(h - 1, 0, "─" * (w - 1), w - 1, C["rule"])
         stdscr.refresh()
-        # Redraw soon while a git check runs, so its result shows without a key press.
-        real.timeout(250 if git_busy else (1000 if tmux_mode else -1))
+        # Redraw soon while a git check runs or a session works, so the result and the spinner show without a key press.
+        real.timeout(250 if git_busy or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1))
 
     def run(stdscr):
         curses.curs_set(0)
@@ -1416,7 +1592,7 @@ def tui():
                 view["done"] = ("quit", None)
                 return
             except curses.error:
-                if tmux_mode and (time.time() >= view.get("due", 0) or pane_signature() != view.get("sig")):
+                if tmux_mode and (scan() or time.time() >= view.get("due", 0)):
                     load()
                 return
             view["msg"] = ""

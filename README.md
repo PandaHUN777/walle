@@ -7,9 +7,9 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
                               │ Claude Code
    my-app                     │
        2h  Fix login crash    │ > _
- ❯ ●  now  Add dark mode      │
+ ❯ ✻  now  Add dark mode      │
      ⑂ ABC-123  ✎2            │
-   ●     5m  Login screen     │
+   !     5m  Login screen     │
    other-repo                 │
        3d  Refactor parser    │
                               │
@@ -23,10 +23,10 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
  / search     space mark      │
  tab filter   ? more          │
 ──────────────────────────────│
- walle 14:03:27 │ cpu 17% mem 0.8G │ 1 Add dark mode
+ walle 14:03:27 │ cpu 17% mem 0.8G │ ✻ Add dark mode
 ```
 
-Projects are headings, worktrees (`⑂`, with `✎2` uncommitted files) sit one level below, and their sessions one more. `●` marks a running session, `❯` the selected one. The selected session's details and the keys are at the bottom.
+Projects are headings, worktrees (`⑂`, with `✎2` uncommitted files) sit one level below, and their sessions one more. A running session shows what Claude is doing: `✻` working (Claude's own spinner), `!` needs your OK or an answer, `●` waiting for you. `❯` marks the selected one, and the session shown on the right has an orange title. The tmux window names show the same marks. The selected session's details and the keys are at the bottom.
 
 It also lists Cursor CLI sessions, and can resume, close or trash any of them.
 
@@ -129,11 +129,11 @@ Xcode and `xcodebuild` already keep DerivedData per folder. fastlane projects of
 - [x] Clear it on Claude's `/clear`, with a `SessionStart` hook passed with `claude --settings`
 - [x] Lower the default `history-limit` to 10,000 lines; older output stays in the transcript
 
-**Session state.** Today `●` only means "running".
-- [ ] Show working (spinner), needs permission, and waiting for you
-- [ ] Get it from Claude Code hooks passed with `claude --settings`, so the user's settings stay untouched
-- [ ] Fall back to the transcript's last entry for sessions walle didn't start
-- [ ] Show it in tmux window names, optionally as a macOS notification
+**Session state.** What each running Claude is doing, in the list and the tmux window names.
+- [x] Show working (spinner), needs permission or an answer, and waiting for you
+- [x] Get it from Claude Code hooks passed with `claude --settings`, so the user's settings stay untouched; they set an option on Claude's tmux pane
+- [x] Fall back to `claude agents --json` and the transcript's last entry for sessions walle didn't start; no hook fires on Esc, so these also end a stale state
+- [x] Show it in tmux window names
 
 **Diff, Markdown and plans.** A pane under Claude for the selected session.
 - [ ] `d`: `git diff` of its folder
