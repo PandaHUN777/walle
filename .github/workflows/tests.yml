@@ -14,5 +14,8 @@ jobs:
         python: ["3.9", "3.15"]
     steps:
       - uses: actions/checkout@v7
+      # Through setup-uv, so each Python gets its own cache key; two jobs saving the same one make a warning.
       - uses: astral-sh/setup-uv@v7
-      - run: uv run --python ${{ matrix.python }} pytest -q
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv run pytest -q
