@@ -33,7 +33,7 @@ It also lists Cursor CLI sessions, and can resume, close or trash any of them.
 ## Requirements
 
 - macOS (deleted sessions go to the Trash)
-- Python 3, tmux and git (tested with Python 3.15 and tmux 3.8)
+- Python 3.9 or newer (macOS's own `python3` works), tmux and git; tested with Python 3.15 and tmux 3.8
 - Claude Code (`claude`) on your PATH
 
 No Python packages needed.
@@ -41,11 +41,17 @@ No Python packages needed.
 ## Install
 
 ```sh
+uv tool install git+https://github.com/fromastwithlove/walle     # update with: uv tool upgrade walle
+```
+
+Or run it from a clone, which updates with `git pull`:
+
+```sh
 git clone https://github.com/fromastwithlove/walle.git
 ln -s "$PWD/walle/walle" ~/.local/bin/walle   # any folder on your PATH works
 ```
 
-walle runs its own tmux server with the `tmux.conf` next to it, so your `~/.tmux.conf` isn't touched. Personal tmux settings go in `~/.config/walle/tmux.conf`.
+walle runs its own tmux server with its own `tmux.conf` (in `src/walle/data/`), so your `~/.tmux.conf` isn't touched. Personal tmux settings go in `~/.config/walle/tmux.conf`.
 
 ## Use
 
@@ -146,11 +152,18 @@ Xcode and `xcodebuild` already keep DerivedData per folder. fastlane projects of
 **Worktree setup.** Creating a worktree with `t` works, but its UI is rough.
 - [ ] Rework the worktree setup UI
 
-**Package layout.** walle is one ~1,700-line file; the planned features each add a few hundred lines.
-- [ ] Split it into a `src/walle/` package: `cli`, `sessions`, `worktrees`, `workspace` (tmux) and `tui`, with `tmux.conf` and `load.sh` in `data/`
-- [ ] `pyproject.toml` with the `walle` command and no dependencies, so it installs with `pipx` or `uv tool install` from GitHub
-- [ ] Move only, no behaviour changes, in one commit
+**Package layout.** walle was one ~1,950-line file; the planned features each add a few hundred lines.
+- [x] Split it into a `src/walle/` package: `common`, `sessions`, `worktrees`, `workspace` (tmux), `tui` and `cli`, with `tmux.conf` and `load.sh` in `data/`; `./walle` runs it from a clone
+- [x] `pyproject.toml` with the `walle` command and no dependencies, so it installs with `uv tool install` from GitHub
+- [x] Move only, no behaviour changes, in one commit
 - [ ] `tests/` with pytest, starting with worktree create and clean
+
+## Development
+
+```sh
+./walle                 # runs this clone's code
+uv run pytest           # the tests; they use a temporary HOME, so your sessions and git config aren't touched
+```
 
 ## License
 
