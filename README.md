@@ -29,9 +29,10 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
 
 - Projects are headings, their worktrees (`⑂`) sit below them, and sessions below those.
 - A running session shows what Claude is doing: `✻` working, `!` needs your OK or an answer, `●` waiting for you. The tmux window names at the bottom show the same marks.
-- `❯` is the selected session; the one open on the right has an orange title.
+- `❯` is the selected session, and a long name scrolls so you can read it; the one open on the right has an orange title.
 - Below the list, the selected session's branch and git state (`↑` to push, `↓` to pull, `+` staged, `✎` modified, `✘` deleted, `?` untracked, `✖` conflicts; nothing means no changes), then its messages and cost. The folder shows too where the list doesn't say it: on a project or worktree, for a session in a subfolder, or when the folder is gone.
-- Cursor CLI sessions are listed too.
+- Cursor CLI sessions and Claude's background sessions are listed too; a background one opens with `claude attach`.
+- Deleted sessions go to the macOS Trash, so Finder can bring them back.
 
 ## Install
 
@@ -54,9 +55,10 @@ ln -s "$PWD/walle/walle" ~/.local/bin/walle    # any folder on your PATH
 walle                          # open the workspace, or come back to it
 walle new ABC-123 login page   # Claude in a new worktree of the repo you're in
 walle clean ABC-123            # remove that worktree, its caches and sessions
-walle list                     # all sessions, printed
+walle list                     # all sessions, printed (--json for scripts)
+walle prune --older-than 30d   # sessions idle that long, or --empty ones; --yes trashes them
 walle stop                     # end the workspace and everything in it; sessions stay resumable
-walle --help                   # the rest: resume, trash, prune, sessions
+walle --help                   # the rest: resume, trash, sessions
 ```
 
 ### In the list
@@ -79,10 +81,12 @@ The prefix is `Ctrl-A`, since Claude uses `Ctrl-B`.
 | Key | Does |
 |---|---|
 | `Shift ←` `Shift →` | switch between the list and Claude |
+| `Ctrl-A Space` | back to the last pane |
 | `Ctrl-A [` | hide or show the list |
 | `Ctrl-A z` | zoom the current pane |
 | `Ctrl-A d` | detach; everything keeps running |
 | `Ctrl-A k` | scroll mode, to read back through Claude's output |
+| `Ctrl-A v` | scroll mode where you are, to select and copy with the keys |
 | drag | copy to the clipboard |
 
 In scroll mode:
@@ -95,6 +99,8 @@ In scroll mode:
 | `v`, then `y` | select from the cursor, then copy |
 | `/` text `⏎`, then `n` `N` | search up, then older / newer match |
 | `q` | back |
+
+`?` in the list shows these keys too.
 
 The status bar shows the CPU (100% is one core, as in Activity Monitor) and memory of everything in the workspace.
 
@@ -119,7 +125,7 @@ A plain name works too (`walle new try parser`), and running it again reuses the
 |---|---|
 | `WALLE_BRANCH_PREFIX` | `feature/` |
 | `WALLE_START` | the folder a new workspace starts in; the current one |
-| `WALLE_WIDTH` | the list's width, `20%` or a number of columns |
+| `WALLE_WIDTH` | the list's width, `20%` or a number of columns; it's kept when the terminal resizes |
 | `WALLE_DERIVED_DATA_ROOT` | Xcode's DerivedData location |
 
 walle runs its own tmux server, so your `~/.tmux.conf` isn't used. Your own tmux settings go in `~/.config/walle/tmux.conf`, a different prefix too (`set -g prefix C-s`); the hints then show it.
@@ -128,7 +134,8 @@ walle runs its own tmux server, so your `~/.tmux.conf` isn't used. Your own tmux
 
 - **Your Claude settings stay untouched.** walle passes Claude its hooks (for the marks, and to clear the history on `/clear`) with `claude --settings`, only for the Claudes it starts.
 - **Claude runs with its classic renderer**, so the whole conversation is in tmux's history, where scroll mode and search reach it. Its downside: a reply taller than the pane can leave a repeated paragraph in the history while it streams.
-- **The marks change as Claude works**; new sessions, message counts, cost and git state follow within 5 seconds.
+- **The marks change as Claude works**; new sessions, message counts, cost and git state follow within 5 seconds. A Claude you start yourself in a walle shell gets no hooks, so its mark comes from Claude's own status, every 5 seconds.
+- **Each pane keeps its last 10,000 lines.** Older output is still in Claude's transcript: `⏎` on the session, or `walle resume`, opens it again.
 - **After updating walle**, `Ctrl-A [` twice restarts the list with the new code; the Claude sessions keep running.
 
 ## Development
