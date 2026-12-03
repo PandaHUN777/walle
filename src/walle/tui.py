@@ -16,6 +16,9 @@ from .workspace import (
 )
 
 
+# Seconds between reloads of the sessions and each folder's git state; a reload takes ~0.25 s of CPU, mostly
+# `claude agents`. The marks don't wait for it: the panes' hook states are read several times a second.
+REFRESH = 5
 MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
 
 
@@ -148,7 +151,7 @@ def tui():
                     x["isLive"] = True
             view["pane_of"] = {x["ref"]: find_pane(x, panes) for x in sessions if x["isLive"]}
             sync_window_names(sessions)
-            view["due"] = time.time() + 15
+            view["due"] = time.time() + REFRESH
             scan()
             for x in sessions:
                 if x["ref"] in view["pane_of"] and state_for(x) == "idle":
@@ -205,7 +208,7 @@ def tui():
         """Git state of cwd from the cache, refreshed in the background (untracked files can take a second)."""
         import threading
         state, at = git_cache.get(cwd, (None, 0))
-        if cwd and cwd not in git_busy and time.time() - at > 15:
+        if cwd and cwd not in git_busy and time.time() - at > REFRESH:
             git_busy.add(cwd)
 
             def work():
