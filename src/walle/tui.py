@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .common import HOME, WalleError, age, size
 from .sessions import (
-    SPINNER, STATES, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
+    SPINNER, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
     session_state, tree
 )
 from .worktrees import cleanup_plan, create_worktree, do_cleanup, git_state, repo_root
@@ -383,26 +383,17 @@ def tui():
             if branch:
                 branch = [("⎇ ", C["muted"], False)] + branch
             if cur["row"] == "session":
-                state = states.get(cur["ref"])
-                if state == "working":
-                    lead = [(SPINNER[int(time.time() * 4) % len(SPINNER)] + " ", C["accent"], False), (STATES[state], C["accent"], False)]
-                elif state in ("permission", "asking"):
-                    lead = [("!", C["badge"], False), (" " + STATES[state], C["alert"], False)]
-                elif state:
-                    lead = [("● ", C["muted"], False), (STATES[state], C["soft"], False)]
-                else:
-                    lead = []
+                # What Claude is doing is left to the mark in the list and the window names.
                 usd = cur.get("costUSD") or 0
-                extra = [(f"{cur['messageCount']} msgs", C["muted"], False)]
-                if usd:
-                    extra += [gap, (f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)]
+                lead = [(f"{cur['messageCount']} msgs", C["soft"], False)]
+                extra = [(f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)] if usd else []
             else:
                 lead = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False)]
                 wts = sum(1 for x in items if x["row"] == "worktree" and x["project"] == cur["project"]) if cur["row"] == "project" else 0
                 extra = [(f"{wts} worktree{'s' if wts != 1 else ''}", C["muted"], False)] if wts else []
             details += flow(folder_line(cur), 3) + flow(branch + changes, 2) + spread(lead, extra)
         import textwrap
-        notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4] or [""]
+        notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4]
         # Body: a project row, its sessions, then each worktree row with its sessions indented
         twins = {}
         for x in items:

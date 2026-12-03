@@ -16,7 +16,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
        3d  Refactor parser        │
                                   │
  ⎇ main  ↑1  ✎2                   │
- ✻ working        12 msgs  $0.40  │
+ 12 msgs                   $0.40  │
 ──────────────────────────────────│
  enter open   n new               │
  t worktree   s shell             │
@@ -30,7 +30,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
 - Projects are headings, their worktrees (`⑂`) sit below them, and sessions below those.
 - A running session shows what Claude is doing: `✻` working, `!` needs your OK or an answer, `●` waiting for you. The tmux window names at the bottom show the same marks.
 - `❯` is the selected session; the one open on the right has an orange title.
-- Below the list, the selected session's branch and git state (`↑` to push, `↓` to pull, `+` staged, `✎` modified, `✘` deleted, `?` untracked, `✖` conflicts; nothing means no changes), then what Claude is doing, its messages and cost. The folder shows too where the list doesn't say it: on a project or worktree, for a session in a subfolder, or when the folder is gone.
+- Below the list, the selected session's branch and git state (`↑` to push, `↓` to pull, `+` staged, `✎` modified, `✘` deleted, `?` untracked, `✖` conflicts; nothing means no changes), then its messages and cost. The folder shows too where the list doesn't say it: on a project or worktree, for a session in a subfolder, or when the folder is gone.
 - Cursor CLI sessions are listed too.
 
 ## Install
