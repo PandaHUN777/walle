@@ -44,6 +44,7 @@ HELP = [
     ("^A space", "last pane"),
     ("^A [", "hide / show this list"),
     ("^A ↑", "scroll: ↑ ↓ lines, u d half screen, g G ends, / text ⏎ then n N, q back"),
+    ("drag", "copy to the clipboard; or ^A v, v to start, y to copy"),
     ("^A z", "zoom: only the pane you're in"),
     ("^A x", "close a pane"),
     ("^A d", "detach, keeps running"),

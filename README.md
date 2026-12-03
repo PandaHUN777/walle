@@ -88,6 +88,8 @@ walle --help                   # everything else: resume, trash, prune
 | `↑` `↓` / `u` `d` / `g` `G` | in scroll mode: 3 lines / half a screen / top or bottom |
 | `/` text `⏎`, then `n` `N` | in scroll mode: search up (it jumps as you type), then older / newer match |
 | `q` | leave scroll mode; it stays on at the bottom until then |
+| drag | copy to the clipboard; scrolled up, the selection stays until `q` |
+| `Ctrl-A v`, then `v` … `y` | copy with the keys: `v` starts, the arrows extend, `y` or `⏎` copies |
 | `Ctrl-A [` | hide or show the list |
 | `Ctrl-A z` | zoom the current pane |
 | `Ctrl-A d` | detach; everything keeps running (`walle stop` ends it) |
