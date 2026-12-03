@@ -1,0 +1,20 @@
+[project]
+name = "walle"
+version = "0.1.0"
+description = "A tmux workspace for Claude Code: your sessions in a list on the left, Claude on the right"
+readme = "README.md"
+license = "Unlicense"
+license-files = ["UNLICENSE"]
+requires-python = ">=3.9"
+dependencies = []
+classifiers = ["Environment :: Console :: Curses", "Operating System :: MacOS"]
+
+[project.urls]
+Homepage = "https://github.com/fromastwithlove/walle"
+
+[project.scripts]
+walle = "walle.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14"]
+build-backend = "uv_build"
