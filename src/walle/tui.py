@@ -42,7 +42,7 @@ HELP = [
     ("", ""),
     ("↑ ↓", "git: commits to push, to pull"),
     ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
-    ("✖  ✓", "conflicts; no local changes"),
+    ("✖", "conflicts; none of these: no local changes"),
     ("", ""),
     ("⇧← ⇧→", "list <-> Claude"),
     ("^A space", "last pane"),
@@ -353,8 +353,6 @@ def tui():
                                           ("untracked", "?", "untracked")):
                     if g[key]:
                         changes += [("  ", C["rule"], True), (f"{icon}{g[key]}", C[colour], False)]
-                if not changes:
-                    changes = [("  ", C["rule"], True), ("✓", C["muted"], False)]
             elif checking:
                 branch = [("checking git…", C["muted"], False)]
             if g and g["gone"]:
