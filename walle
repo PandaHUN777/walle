@@ -60,6 +60,7 @@ TURN_ENDS = ("turn_duration", "stop_hook_summary", "local_command")
 # What a running session is doing, for its mark in the list and in the tmux window names.
 STATES = {"working": "working", "permission": "needs your OK", "asking": "asks you", "idle": "waiting for you"}
 SPINNER = "·✢✳✶✻✽✻✶✳✢"  # Claude's own, there and back
+MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
 
 
 PANE = '-t "$TMUX_PANE"'
@@ -1386,6 +1387,21 @@ def tui():
         curses.curs_set(0)
         return buf
 
+    def fit(text, room, selected):
+        """The part of text that fits in room: a cut one ends in "…", a selected one scrolls through once."""
+        over = len(text) - room
+        if over <= 0 or room < 2:
+            return text[:max(0, room)]
+        if selected:
+            t, run = time.time() - view["marquee"][1] - MARQUEE_DELAY, over / MARQUEE_SPEED
+            if t < 0:
+                view["wake"] = min(view["wake"], -t)
+            elif t < run + MARQUEE_HOLD:
+                view["wake"] = min(view["wake"], 1 / MARQUEE_SPEED if t < run else run + MARQUEE_HOLD - t)
+                start = min(over, int(t * MARQUEE_SPEED))
+                return text[start:start + room]
+        return text[:room - 1] + "…"
+
     def draw(real, items):
         real.erase()
         stdscr = SafeScreen(real)
@@ -1449,6 +1465,9 @@ def tui():
             return [[(t, a) for t, a, _ in r] for r in rows[:cap]]
         details = []
         cur = items[view["sel"]] if items else None
+        if view.get("marquee", (None,))[0] != (cur and cur["ref"]):
+            view["marquee"] = (cur and cur["ref"], time.time())
+        view["wake"] = float("inf")
         if cur:
             full = cur["title"] + ("  (this session)" if cur.get("isCurrent") else "")
             details += flow([(word + " ", C["chosen"], False) for word in full.split()], 3)
@@ -1507,11 +1526,11 @@ def tui():
             selected = view["top"] + row == view["sel"]
             stdscr.addnstr(y, 1, "❯" if selected else " ", 1, C["accent"])
             if s["row"] == "project":
-                stdscr.addnstr(y, 3, s["title"], w - 4, C["project"])
+                stdscr.addnstr(y, 3, fit(s["title"], w - 4, selected), w - 4, C["project"])
                 continue
             if s["row"] == "worktree":
                 g, _ = git_for(s["cwd"])
-                name = s["title"]
+                name = fit(s["title"], w - 8, selected)
                 stdscr.addnstr(y, 5, "⑂ ", 2, C["tag"])
                 stdscr.addnstr(y, 7, name, w - 8, C["chosen"] if selected else C["text"])
                 x, badges = 7 + len(name), []
@@ -1561,7 +1580,7 @@ def tui():
             # The session shown on the right has an orange title.
             attr = C["accent"] if s["ref"] == shown_ref else C["chosen"] if selected else (C["text"] if s["isLive"] else C["soft"])
             room = w - x - 1
-            shown_title = title[:room]
+            shown_title = fit(title, room, selected)
             stdscr.addnstr(y, x, shown_title, len(shown_title), attr)
             x2, left = x + len(shown_title), room - len(shown_title)
             extra = next((l for l in labels if len(l) <= left), "")
@@ -1585,7 +1604,11 @@ def tui():
         stdscr.addnstr(h - 1, 0, "─" * (w - 1), w - 1, C["rule"])
         stdscr.refresh()
         # Redraw soon while a git check runs or a session works, so the result and the spinner show without a key press.
-        real.timeout(250 if git_busy or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1))
+        wait = 250 if git_busy or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1)
+        if view["wake"] < float("inf"):
+            soon = max(30, int(view["wake"] * 1000) + 1)
+            wait = soon if wait < 0 else min(wait, soon)
+        real.timeout(wait)
 
     def run(stdscr):
         curses.curs_set(0)
@@ -1630,8 +1653,11 @@ def tui():
                 view["done"] = ("quit", None)
                 return
             except curses.error:
-                if tmux_mode and (scan() or time.time() >= view.get("due", 0)):
-                    load()
+                # The scrolling name redraws faster than the panes need checking.
+                if tmux_mode and time.time() - view.get("scanned", 0) >= 0.2:
+                    view["scanned"] = time.time()
+                    if scan() or time.time() >= view.get("due", 0):
+                        load()
                 return
             view["msg"] = ""
             h, _ = stdscr.getmaxyx()
