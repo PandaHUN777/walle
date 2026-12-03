@@ -55,6 +55,7 @@ walle new ABC-123 login page   # Claude in a new worktree of the repo you're in
 walle clean ABC-123            # remove that worktree with its caches and sessions
 walle list                     # all sessions, printed
 walle sessions                 # the list on its own, in this terminal
+walle stop                     # stop the workspace and everything in it (asks first)
 walle --help                   # everything else: resume, trash, prune
 ```
 
@@ -83,7 +84,7 @@ walle --help                   # everything else: resume, trash, prune
 | `q` | leave scroll mode; it stays on at the bottom until then |
 | `Ctrl-A [` | hide or show the list |
 | `Ctrl-A z` | zoom the current pane |
-| `Ctrl-A d` | detach; everything keeps running |
+| `Ctrl-A d` | detach; everything keeps running (`walle stop` ends it) |
 
 The status bar shows the time and what the whole workspace uses: CPU per core (100% is one full core, as in Activity Monitor) and memory, for every Claude, shell and the list together.
 
