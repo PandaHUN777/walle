@@ -6,6 +6,14 @@ A tmux workspace for Claude Code, in plain Python (3.9+, no packages) with curse
 - `src/walle/data/`: `tmux.conf`, the colour themes `dark.conf` / `light.conf` with `styles.conf`, `load.sh`, the manual `walle.1`
 - `./walle` runs this clone; `uv run pytest` runs the tests (they use a temporary HOME)
 
+## Private data: never in this repo
+
+walle is public. NEVER put anything from private sources (Linear, Jira, Slack, private or work GitHub/GitLab repos, real `walle issues` or `walle list` output) into anything that leaves this machine: code, comments, tests and fixtures, docs and screenshots, commit messages, GitHub issues, PRs and comments.
+
+- That includes ticket keys and titles, descriptions, labels, team, project and cycle names, people, and work repo names.
+- Use made-up examples instead (`APP-123`, `Fix login crash`, `my-app`), never one adapted from a real ticket.
+- Real data seen while testing stays in the terminal. Before a commit or a GitHub write, check that the text has none of it.
+
 ## Colours
 
 - Every colour comes from one palette, by role: `make_palette()` in `tui.py` for curses, the `@c_*` options in `data/dark.conf` and `data/light.conf` for tmux. Drawing code and tmux formats use the roles (`C["accent"]`, `#{@c_text}`), never a colour number or `curses.COLOR_*`.
