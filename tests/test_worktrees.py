@@ -87,6 +87,19 @@ def test_running_it_again_reuses_the_worktree(repo):
     assert notes == ["Reusing .worktrees/ABC-1."]
 
 
+def test_a_branch_checked_out_elsewhere_opens_that_folder(repo):
+    elsewhere = repo.parent / "elsewhere"
+    git(repo, "worktree", "add", "-q", "-b", "bugfix/ABC-9-crash", str(elsewhere))
+    wt, label, notes = create_worktree(str(repo), "ABC-9")
+    assert wt == str(elsewhere)
+    assert label == "ABC-9: Crash"
+    assert notes == ["It already had bugfix/ABC-9-crash checked out."]
+    assert not (repo / ".worktrees" / "ABC-9").exists()
+    wt, _, notes = create_worktree(str(repo), "ABC-10", branch="main")
+    assert wt == str(repo)
+    assert notes == ["It already had main checked out."]
+
+
 def test_copies_local_settings_and_worktreeinclude_files(repo):
     commit(repo, ".gitignore", ".env\n.claude/settings.local.json\n")
     commit(repo, ".worktreeinclude", ".env\n")

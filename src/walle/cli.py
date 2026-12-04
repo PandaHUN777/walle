@@ -81,11 +81,13 @@ def cmd_new(words, no_start, kind=None, branch=None):
         print("walle: not in a git repo, so no worktree; starting Claude here", file=sys.stderr)
         return start_claude(here, " ".join(words))
     spec = parse_spec(" ".join(words))
-    fresh = bool(spec) and not os.path.isdir(os.path.join(root, ".worktrees", spec["name"]))
+    target = os.path.join(root, ".worktrees", spec["name"]) if spec else None
+    existed = bool(target) and os.path.isdir(target)
     try:
         wt, label, notes = create_worktree(root, " ".join(words), kind, branch)
     except WalleError as e:
         raise SystemExit(f"walle: {e}")
+    fresh = not existed and wt == target
     print(f"{wt.replace(str(HOME), '~')}: " + " ".join(notes))
     if not no_start:
         start_claude(wt, label, ticket_prompt(spec["ticket"], root) if fresh else None)

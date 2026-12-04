@@ -268,7 +268,8 @@ def add_worktree(root, spec, branch, notes, base=None):
 
 def create_worktree(root, text, kind=None, branch=None):
     """Make (or reuse) <root>/.worktrees/<name> without asking: the first branch that belongs to it, else a new
-    <kind>/<name> (kind: the first branch type), or `branch` when given. Returns (folder, session name, notes)."""
+    <kind>/<name> (kind: the first branch type), or `branch` when given. A branch checked out in another folder
+    opens that one instead. Returns (folder, session name, notes)."""
     spec = parse_spec(text)
     if not spec:
         raise WalleError("Give a ticket (ABC-123 [title]) or a name.")
@@ -283,6 +284,10 @@ def create_worktree(root, text, kind=None, branch=None):
         branch = found[0] if found else f"{kind or branch_types(root)[0]}/{spec['branch']}"
     elif not valid_branch(root, branch):
         raise WalleError(f"{branch} isn't a valid branch name.")
+    name = branch if isinstance(branch, str) else branch["name"]
+    elsewhere = checked_out(root).get(branch) if isinstance(branch, str) else branch["worktree"]
+    if elsewhere:
+        return elsewhere, session_label(name, spec["ticket"]), notes + [f"It already had {name} checked out."]
     folder, label = add_worktree(root, spec, branch, notes)
     return folder, label, notes
 
