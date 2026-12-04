@@ -15,7 +15,7 @@ from .common import (
 
 
 CACHE = HOME / ".cache" / "walle" / "claude-index.json"
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 QUESTION_TOOLS = "AskUserQuestion|ExitPlanMode"
 TURN_ENDS = ("turn_duration", "stop_hook_summary", "local_command")
@@ -69,7 +69,8 @@ def last_turn(path, size=65536):
 
 def parse_claude(path):
     info = {"cwd": None, "branch": None, "firstPrompt": None, "aiTitle": None, "name": None, "custom": None,
-            "messages": 0, "costUSD": None, "startedAt": None, "turn": None}
+            "messages": 0, "costUSD": None, "startedAt": None, "turn": None,
+            "model": None, "effort": None, "context": None, "compactions": 0}
     with open(path, "rb") as f:
         for raw in f:
             try:
@@ -90,9 +91,17 @@ def parse_claude(path):
                         info["firstPrompt"] = info["firstPrompt"] or text[:300]
                 elif t == "assistant":
                     info["messages"] += 1
+                    msg = o.get("message") or {}
+                    info["model"] = o.get("requestedModel") or msg.get("model") or info["model"]
+                    info["effort"] = o.get("effort") or info["effort"]
+                    u = msg.get("usage") or {}
+                    if u:
+                        info["context"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
                 info["turn"] = turn_state(o) or info["turn"]
             elif t == "system" and o.get("subtype") in TURN_ENDS:
                 info["turn"] = "idle"
+            elif t == "system" and o.get("subtype") == "compact_boundary":
+                info["compactions"] += 1
             elif t == "ai-title":
                 info["aiTitle"] = o.get("aiTitle") or info["aiTitle"]
             elif t == "agent-name":
@@ -153,6 +162,7 @@ def claude_sessions():
             "startedAt": iso_ms(info["startedAt"]) or int(getattr(st, "st_birthtime", st.st_mtime) * 1000),
             "lastActivity": int(st.st_mtime * 1000), "sizeBytes": st.st_size + sum(dir_size(p) if p.is_dir() else p.stat().st_size for p in extra),
             "messageCount": info["messages"], "costUSD": info["costUSD"],
+            "model": info["model"], "effort": info["effort"], "context": info["context"], "compactions": info["compactions"],
             "status": status, "pid": pid, "kind": kind, "isLive": status not in (None, "exited", "completed", "stopped", "done"),
             "waitingFor": waiting_for, "turn": info.get("turn"), "isCurrent": sid == CURRENT, "paths": [str(path)] + [str(p) for p in extra],
         })

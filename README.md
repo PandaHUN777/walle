@@ -16,7 +16,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
        3d  Refactor parser        │
                                   │
  ⎇ main  ↑1  ✎2                   │
- 12 msgs                   $0.40  │
+ opus 5.5 · high · 42k ctx · ↻1   │
 ──────────────────────────────────│
  enter open   n new               │
  t worktree   s shell             │
@@ -27,7 +27,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
  walle 14:03:27 │ cpu 17% mem 0.8G │ ✻ Add dark mode   ! Login screen
 ```
 
-`✻` Claude is working, `!` it needs your OK or an answer, `●` it's waiting for you. Below the list: the selected session's branch, git state, messages and cost. Cursor CLI sessions are listed too, and deleted sessions go to the macOS Trash.
+`✻` Claude is working, `!` it needs your OK or an answer, `●` it's waiting for you. Below the list: the selected session's branch, git state, model, effort, context and cost. Cursor CLI sessions are listed too, and deleted sessions go to the macOS Trash.
 
 ## Install
 

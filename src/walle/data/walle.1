@@ -69,8 +69,9 @@ waiting for you
 .Sq ❯
 is the selected session, and a long name scrolls so you can read it; the one
 open on the right has an orange title.
-Below the list are the selected session's branch and git state, then its
-messages and cost:
+Below the list are the selected session's branch and git state, then the
+model and effort of Claude's last reply, the tokens in its context (yellow from
+200k, orange from 400k) and its cost:
 .Pp
 .Bl -tag -width 8n -compact -offset indent
 .It ↑ ↓
@@ -79,6 +80,8 @@ commits to push, to pull
 files staged, modified, deleted, untracked
 .It ✖
 conflicts
+.It ↻
+times Claude compacted the context
 .El
 .Pp
 Nothing means no changes.
@@ -425,7 +428,7 @@ With
 there are no copies, but tmux keeps no history of Claude either; it scrolls
 and searches with its own keys.
 .It
-The marks change as Claude works; new sessions, message counts, cost and git
+The marks change as Claude works; new sessions, model, context, cost and git
 state follow within 5 seconds.
 A Claude you start yourself with
 .Ql claude

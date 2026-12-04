@@ -51,6 +51,7 @@ HELP = [
     ("↑ ↓", "git: commits to push, to pull"),
     ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
     ("✖", "conflicts; none of these: no local changes"),
+    ("↻", "times Claude compacted the context"),
     ("", ""),
     ("⇧← ⇧→", "list <-> Claude"),
     ("^A space", "last pane"),
@@ -90,6 +91,16 @@ def log_error():
     with open(path, "a") as f:
         f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + traceback.format_exc() + "\n")
     return path
+
+
+def short_model(model):
+    """'claude-opus-5-5' -> 'opus 5.5', 'claude-sonnet-4-5-20250929[1m]' -> 'sonnet 4.5'."""
+    name, *version = [p for p in model.split("[")[0].removeprefix("claude-").split("-") if not (p.isdigit() and len(p) == 8)]
+    return f"{name} {'.'.join(version)}".strip()
+
+
+def tokens(n):
+    return f"{n / 1_000_000:.1f}M" if n >= 1_000_000 else f"{round(n / 1000)}k"
 
 
 def make_palette(curses, theme="dark"):
@@ -418,7 +429,19 @@ def tui():
             if cur["row"] == "session":
                 # What Claude is doing is left to the mark in the list and the window names.
                 usd = cur.get("costUSD") or 0
-                lead = [(f"{cur['messageCount']} msgs", C["soft"], False)]
+                dot = (" · ", C["rule"], True)
+                lead = []
+                if cur.get("model"):
+                    lead.append((short_model(cur["model"]), C["soft"], False))
+                if cur.get("effort"):
+                    lead += [dot, (cur["effort"], C["muted"], False)]
+                ctx = cur.get("context")
+                if ctx:
+                    lead += [dot, (f"{tokens(ctx)} ctx", C["costly"] if ctx >= 400_000 else C["cost"] if ctx >= 200_000 else C["muted"], False)]
+                if cur.get("compactions"):
+                    lead += [dot, (f"↻{cur['compactions']}", C["muted"], False)]
+                if lead and lead[0][2]:
+                    lead.pop(0)
                 extra = [(f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)] if usd else []
             else:
                 lead = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False)]
