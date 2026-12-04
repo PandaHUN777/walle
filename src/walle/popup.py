@@ -264,7 +264,7 @@ class Form:
                 scr.addnstr(y, left, "│", 1, C["brand"])
                 scr.addnstr(y, left + w - 1, "│", 1, C["brand"])
             scr.addnstr(top + h - 1, left, "╰" + "─" * (w - 2) + "╯", w, C["brand"])
-            title = f" New worktree · {Path(self.root).name} "
+            title = f" New worktree in {Path(self.root).name} "
             scr.addnstr(top, left + 2, title, w - 4, C["title"])
             y0, x0, h, w = top + 1, left + 2, h - 2, w - 4
         else:

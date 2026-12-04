@@ -297,7 +297,7 @@ def open_popup(root, result):
     command = shlex.join([walle_bin(), "_worktree", root, "--pane", me, "--result", result])
     return subprocess.Popen(
         tmux_argv("display-popup", "-t", me, "-E", "-b", "rounded", "-S", f"fg={BRAND}", "-d", root,
-                  "-T", f"#[fg={BRAND},bold] New worktree #[nobold,fg=default]· {Path(root).name} ",
+                  "-T", f"#[fg={BRAND},bold] New worktree #[nobold,fg=default]in {Path(root).name} ",
                   "-w", str(min(76, width - 2)), "-h", str(min(18, height - 2)), command),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=tmux_env())
 
