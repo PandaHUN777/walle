@@ -14,6 +14,9 @@ What's planned for walle, then ideas that aren't decided yet. Done work is in th
 **Worktree setup.** Creating a worktree with `t` works, but its screen is rough.
 - [ ] Rework the worktree setup screen
 
+**Start anywhere.** A folder that isn't in the list yet takes a shell, `cd` and `walle new` today.
+- [ ] A key in the list that asks for a folder, with Tab completion, and starts Claude there
+
 **Who needs you, and for how long.**
 - [ ] A key in the list that opens the next session showing `!`; pressed again, the one after
 - [ ] How long a session has been in its state, next to the mark: `✻ 3m`, `! 40s`
