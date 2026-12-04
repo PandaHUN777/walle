@@ -109,17 +109,33 @@ def with_hooks(argv):
 # ---------- plan usage ----------
 
 LIMITS = {"five_hour": "5h", "seven_day": "7d"}
+SAME_WINDOW = 60
 
 
 def report_usage(rate_limits):
     """Put the plan's limits on tmux options for the status bar: @walle_usage_5h (percent used) and
     @walle_usage_5h_reset (epoch seconds), the same for 7d. A limit Claude doesn't report keeps its last value."""
-    args = []
+    reported = {}
     for key, label in LIMITS.items():
         limit = rate_limits.get(key) if isinstance(rate_limits, dict) else None
         try:
-            used, resets = round(float(limit["used_percentage"])), int(limit["resets_at"])
+            reported[label] = round(float(limit["used_percentage"])), int(limit["resets_at"])
         except (KeyError, TypeError, ValueError):
+            continue
+    if not reported:
+        return
+    fmt = "\t".join(f"#{{@walle_usage_{label}}}\t#{{@walle_usage_{label}_reset}}" for label in reported)
+    shown = tmux("display-message", "-p", fmt).stdout.rstrip("\n").split("\t")
+    args = []
+    for i, (label, (used, resets)) in enumerate(reported.items()):
+        # An idle Claude still redraws with the numbers of its last reply: within a window, usage only goes up,
+        # and an earlier reset time is an older window.
+        try:
+            old_used, old_resets = int(shown[2 * i]), int(shown[2 * i + 1])
+        except (IndexError, ValueError):
+            old_used, old_resets = None, None
+        if old_resets is not None and (resets < old_resets - SAME_WINDOW or
+                                       abs(resets - old_resets) <= SAME_WINDOW and used <= old_used):
             continue
         args += ["set", "-g", f"@walle_usage_{label}", str(used), ";",
                  "set", "-g", f"@walle_usage_{label}_reset", str(resets), ";"]

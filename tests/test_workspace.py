@@ -9,12 +9,14 @@ from walle import workspace
 
 @pytest.fixture
 def fake_tmux(monkeypatch):
-    """tmux answering list-panes and list-windows from `state`, and recording every other command."""
-    state = {"panes": [], "windows": []}
+    """tmux answering list-panes, list-windows and display-message from `state`, and recording every other command."""
+    state = {"panes": [], "windows": [], "shown": ""}
     calls = []
 
     def tmux(*args):
-        if args[0] == "list-panes":
+        if args[0] == "display-message":
+            out = state["shown"]
+        elif args[0] == "list-panes":
             out = "\n".join("\t".join(map(str, p)) for p in state["panes"])
         elif args[0] == "list-windows":
             out = "\n".join("\t".join(map(str, w)) for w in state["windows"])
@@ -87,6 +89,19 @@ def test_statusline_puts_the_plan_usage_on_tmux_options(statusline, fake_tmux, t
                       "set", "-g", "@walle_usage_7d", "18", ";", "set", "-g", "@walle_usage_7d_reset", "1800500000")]
 
 
+FIVE_HOURS = {"five_hour": {"used_percentage": 40, "resets_at": 1800000000}}
+
+
+@pytest.mark.parametrize("shown, written", [
+    ("55\t1800000000", False), ("30\t1800000030", True), ("90\t1799982000", True), ("10\t1800018000", False),
+], ids=["lower in the same window", "higher in the same window", "a later window", "an older window"])
+def test_statusline_keeps_newer_usage_from_another_claude(statusline, fake_tmux, tmp_path, shown, written):
+    state, calls = fake_tmux
+    state["shown"] = shown + "\n"
+    statusline(status_input(tmp_path, rate_limits=FIVE_HOURS))
+    assert bool(calls) == written
+
+
 @pytest.mark.parametrize("limits", [None, {}, {"five_hour": {"used_percentage": 10}}, "nonsense"],
                          ids=["no plan limits", "empty", "no reset time", "not an object"])
 def test_statusline_leaves_the_usage_alone_without_limits(statusline, fake_tmux, tmp_path, limits):
@@ -109,7 +124,8 @@ def test_statusline_takes_the_projects_status_line_over_yours(statusline, tmp_pa
     assert capfd.readouterr().out == "project\n"
 
 
-def test_statusline_prints_nothing_without_a_status_line_of_yours(statusline, tmp_path, capfd):
+def test_statusline_prints_nothing_without_a_status_line_of_yours(statusline, tmp_path, capfd, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     statusline("not json")
     assert capfd.readouterr().out == ""
 

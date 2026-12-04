@@ -246,8 +246,8 @@ back
 .Pp
 The status bar shows the CPU (100% is one core, as in Activity Monitor) and
 memory of everything in the workspace.
-On the right, on Pro, Max and Ultra plans, how much of Claude's limits you've
-used, like
+On the right, on a Claude subscription, how much of its limits you've used,
+like
 .Ql 5h 42% 7d 18% :
 the 5-hour and the weekly limit.
 A number turns orange from 70% and red from 90%.
@@ -429,6 +429,9 @@ only for the Claudes it starts.
 Its status line runs yours, from
 .Ql statusLine
 in the project's or your Claude settings, and shows what it prints.
+With a status line set, Claude no longer shows its
+.Ql \&? for shortcuts
+hint.
 .It
 Claude runs with its classic renderer, so the whole conversation is in tmux's
 history, where scroll mode and search reach it.
