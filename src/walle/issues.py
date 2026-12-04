@@ -19,7 +19,7 @@ LINEAR_KEY = "walle-linear"  # keychain item (service) holding a Linear personal
 REFRESH = 300
 TIMEOUT = 15
 LINEAR_QUERY = """{ viewer { assignedIssues(first: 100, filter: {cycle: {isActive: {eq: true}},
-  state: {type: {nin: ["completed", "canceled"]}}}) { nodes { identifier title url updatedAt state { name type }
+  state: {type: {nin: ["completed", "canceled"]}}}) { nodes { identifier title url updatedAt priority state { name type }
   labels { nodes { name } } team { key } cycle { number endsAt } } } } }"""
 STAGES = {"started": 0, "unstarted": 1, "backlog": 2, "triage": 3}
 GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
@@ -69,12 +69,13 @@ def linear_issues(key):
         cycle, team = n.get("cycle") or {}, n["team"]["key"]
         out.append({
             "ref": f"linear:{n['identifier']}", "key": n["identifier"], "label": n["identifier"], "title": plain(n["title"]),
-            "url": n["url"], "status": n["state"]["name"], "stage": n["state"]["type"],
+            "url": n["url"], "status": n["state"]["name"], "stage": n["state"]["type"], "priority": n.get("priority") or 0,
             "labels": [x["name"] for x in n["labels"]["nodes"]], "updated": iso_ms(n["updatedAt"]), "team": team,
             "group": f"linear:{team}:{cycle.get('number')}", "heading": team,
             "note": f"Cycle {cycle.get('number')}", "ends": iso_ms(cycle.get("endsAt")),
         })
-    return sorted(out, key=lambda i: (i["group"], STAGES.get(i["stage"], 9), -(i["updated"] or 0)))
+    # Linear's priority: 1 urgent … 4 low, 0 none, which goes last.
+    return sorted(out, key=lambda i: (i["group"], STAGES.get(i["stage"], 9), i["priority"] or 5, -(i["updated"] or 0)))
 
 
 def team_roots(roots):

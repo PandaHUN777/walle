@@ -227,6 +227,9 @@ the issue's worktree, or a new one; see
 .Sx ISSUES
 .It n
 Claude in the issue's repo, without a worktree, asked to read the issue
+.It p
+pick the repo for this issue, then as
+.Sq ⏎
 .It b
 open the issue in the browser
 .It /
@@ -410,7 +413,7 @@ The Issues tab lists, under a heading for each:
 .Bl -bullet
 .It
 Linear: the issues assigned to you in your team's active cycle, those being
-worked on first, without done or canceled ones.
+worked on first, then by priority, without done or canceled ones.
 The heading shows the cycle and when it ends: green, orange from 3 days
 left, red on the last day.
 walle reads a personal API key from the macOS keychain; create one in
@@ -440,8 +443,36 @@ exists in its repo, like
 or
 .Pa .worktrees/GH-12 ;
 the marks of a session running there show too.
-Below the list are the issue's status, labels and last update, and where its
-work goes; on a heading, when walle last checked it, like
+.Pp
+Each issue starts with its priority, for Linear, and its status:
+.Pp
+.Bl -tag -width 3n -compact -offset indent
+.It ⇈
+urgent (red)
+.It ↑
+high (orange)
+.It =
+medium
+.It ↓
+low
+.It ◐
+started: yellow; green for a review, blue for testing or QA, red when
+blocked, from the words in the status's name
+.It ○
+to do, and every open GitHub issue
+.It ◌
+backlog or triage
+.El
+.Pp
+Below the list are the issue's status and priority in words, the repo its
+worktree goes in, like
+.Ql ⑂ my-app
+.Po green until the worktree exists,
+.Ql ⑂ \&?
+when ⏎ will ask
+.Pc ,
+and its last update;
+on a heading, when walle last checked it, like
 .Ql ✓ 2m ,
 or
 .Ql ✕ 2m
@@ -462,6 +493,10 @@ its issues go in and remembers it with
 in that repo;
 .Ql git config --unset walle.linearTeam
 there forgets it.
+.Sq p
+on an issue picks another repo for that issue only, then goes on as ⏎
+does;
+a Linear issue whose worktree exists in any repo walle knows goes there.
 .Pp
 The list shows the issues from the last fetch at once, then fetches them again
 in the background every 5 minutes and on

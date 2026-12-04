@@ -35,7 +35,7 @@ MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long sele
 
 BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x", "close"), ("del", "delete"),
        ("/", "search"), ("space", "mark"), ("tab", "issues"), ("?", "more")]
-ISSUE_BAR = [("enter", "start"), ("n", "in repo"), ("b", "browser"), ("/", "search"), ("r", "refresh"),
+ISSUE_BAR = [("enter", "start"), ("n", "in repo"), ("p", "pick repo"), ("b", "browser"), ("/", "search"), ("r", "refresh"),
              ("tab", "sessions"), ("?", "more")]
 NAV = ("j", "k", "g", "G", "/", "?", "q", "\x1b", "\t")
 HELP = [
@@ -55,8 +55,11 @@ HELP = [
     ("", ""),
     ("issue ⏎", "its worktree; else the new-worktree form, filled in from the issue"),
     ("issue n", "Claude in its repo, no worktree"),
+    ("issue p", "pick another repo for this issue, then as ⏎"),
     ("issue b", "open it in the browser"),
     ("⑂", "a worktree named after the issue exists"),
+    ("◐ ○ ◌", "started, to do, backlog; yellow, green review, blue testing, red blocked"),
+    ("⇈ ↑ = ↓", "priority: urgent, high, medium, low"),
     ("✓ 2m  ✕ 2m", "a heading's issues checked 2 minutes ago; ✕ the check since then failed"),
     ("", ""),
     ("✻", "working"),
@@ -114,9 +117,23 @@ def short_model(model):
     return f"{name} {'.'.join(version)}".strip()
 
 
+STAGE_ICONS = {"started": "◐", "unstarted": "○", "backlog": "◌", "triage": "◌", "completed": "◉", "canceled": "⊘"}
+# The colour from words in the status's name, so any team's own statuses get one; else from its stage.
+STATUS_WORDS = (("block", "error"), ("test", "sync"), ("qa", "sync"), ("verif", "sync"), ("review", "success"))
+STAGE_ROLES = {"started": "cost", "completed": "done"}
+PRIORITIES = {1: ("⇈", "urgent", "error"), 2: ("↑", "high", "note"), 3: ("=", "medium", "muted"), 4: ("↓", "low", "muted")}
+
+
+def status_look(issue):
+    """(icon, colour role) of an issue's status."""
+    name, stage = issue.get("status", "").lower(), issue.get("stage")
+    role = next((r for word, r in STATUS_WORDS if word in name), None) if stage != "canceled" else None
+    return STAGE_ICONS.get(stage, "○"), role or STAGE_ROLES.get(stage, "muted")
+
+
 def ago(ms):
     when = age(ms)
-    return "updated now" if when == "now" else f"updated {when} ago"
+    return "just now" if when == "now" else f"{when} ago"
 
 
 def tokens(n):
@@ -154,6 +171,7 @@ def make_palette(curses, theme="dark"):
         "cost": (223, 130, curses.COLOR_YELLOW, 0),
         "costly": (173, 166, curses.COLOR_RED, curses.A_BOLD),
         "success": (71, 28, curses.COLOR_GREEN, 0),
+        "done": (141, 91, curses.COLOR_MAGENTA, 0),
         "error": (204, 125, curses.COLOR_RED, 0),
         "alert": (196, 160, curses.COLOR_RED, curses.A_BOLD),
         "badge": (231, 231, curses.COLOR_WHITE, curses.A_BOLD, 196 if not light else 160, curses.COLOR_RED),
@@ -177,7 +195,8 @@ def tui():
     locale.setlocale(locale.LC_ALL, "")
 
     view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False,
-            "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "fetching": False, "issues_due": 0}
+            "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "issue_roots": {}, "fetching": False,
+            "issues_due": 0}
     palette = {}
     tmux_mode = in_tmux()
     prefix = prefix_label()
@@ -228,6 +247,14 @@ def tui():
         threading.Thread(target=work, daemon=True).start()
 
     def issue_root(i):
+        """The repo an issue's work goes in: picked with p, else where its worktree is, else its repo or team's."""
+        if i["ref"] in view["issue_roots"]:
+            return view["issue_roots"][i["ref"]]
+        if i.get("team"):
+            # A Linear key is unique, so its worktree counts in any repo; GH-12 would be a different issue elsewhere.
+            found = [folder for listed in view.get("worktrees", {}).values() for name, folder in listed if name == i["key"]]
+            if found:
+                return str(Path(found[0]).parent.parent)
         return i.get("root") or view["teams"].get((i.get("team") or "").upper())
 
     def issue_session(i):
@@ -337,8 +364,8 @@ def tui():
                 return text[start:start + room]
         return text[:room - 1] + "…"
 
-    def issue_details(cur, C, flow, spread):
-        """Below the Issues tab: an issue's status, labels, age and where its work goes; when a heading was checked."""
+    def issue_details(cur, C, spread):
+        """Below the Issues tab: an issue's status, priority, age and where its work goes; when a heading was checked."""
         gap = ("  ", C["rule"], True)
         if cur["row"] == "heading":
             error = [(cur["error"], C["error"], False)] if cur.get("error") else []
@@ -349,17 +376,16 @@ def tui():
             else:
                 when = []
             return spread(error, when) if error or when else []
-        lead = [(cur["status"], C["soft"], False)]
-        for label in cur["labels"][:4]:
-            lead += [gap, (label, C["muted"], False)]
+        icon, role = status_look(cur)
+        lead = [(f"{icon} ", C[role], False), (cur["status"], C["soft"], False)]
+        if cur.get("priority") in PRIORITIES:
+            icon, word, role = PRIORITIES[cur["priority"]]
+            lead += [gap, (f"{icon} {word}", C[role], False)]
         root, (folder, _) = issue_root(cur), issue_session(cur)
-        if folder:
-            where = [("⑂ ", C["tag"], False), (f".worktrees/{cur['key']}", C["text"], False)]
-        elif root:
-            where = [("new worktree in ", C["muted"], False), (os.path.basename(root), C["text"], False)]
-        else:
-            where = [("no repo yet; ⏎ asks which", C["muted"], False)]
-        return flow(where, 2) + spread(lead, [(ago(cur["updated"]), C["muted"], False)] if cur.get("updated") else [])
+        # ⑂ and the repo its worktree goes in: green until it exists; ? when ⏎ will ask.
+        where = [("⑂ ", C["tag"] if folder else C["success"], False), (os.path.basename(root) if root else "?", C["text"], False)]
+        when = [gap, (ago(cur["updated"]), C["muted"], False)] if cur.get("updated") else []
+        return spread(lead, where + when)
 
     def draw(real, items):
         real.erase()
@@ -467,7 +493,7 @@ def tui():
             view["marquee"] = (cur and cur["ref"], time.time())
         view["wake"] = float("inf")
         if cur and issues_tab:
-            details += issue_details(cur, C, flow, spread)
+            details += issue_details(cur, C, spread)
         elif cur:
             g, checking = git_for(cur["cwd"])
             gap = ("  ", C["rule"], True)
@@ -536,12 +562,14 @@ def tui():
         picking = view.get("picking")
         if picking:
             team = picking["issue"].get("team")
-            stdscr.addnstr(body_top, 3, f"Which repo do {team} issues go in?", w - 4, C["project"])
+            ask = f"Which repo do {team} issues go in?" if picking["team"] else f"Which repo is {picking['issue']['label']} for?"
+            stdscr.addnstr(body_top, 3, ask, w - 4, C["project"])
             for n, (project, root) in enumerate(picking["choices"][:max(0, body_h - 2)]):
                 chosen = n == picking["i"]
                 stdscr.addnstr(body_top + 1 + n, 1, "❯" if chosen else " ", 1, C["selection"])
                 stdscr.addnstr(body_top + 1 + n, 3, project, w - 4, C["selected"] if chosen else C["text"])
-            stdscr.addnstr(body_top + body_h - 1, 3, "⏎ remembers it for the team  esc cancels", w - 4, C["muted"])
+            done = "⏎ remembers it for the team" if picking["team"] else "⏎ for this issue only"
+            stdscr.addnstr(body_top + body_h - 1, 3, f"{done}  esc cancels", w - 4, C["muted"])
         for row, s in enumerate([] if picking else items[view["top"]:view["top"] + body_h]):
             y = body_top + row
             selected = view["top"] + row == view["sel"]
@@ -570,8 +598,13 @@ def tui():
                     stdscr.addnstr(y, 3, "●", 1, C["muted"])
                 if folder:
                     stdscr.addnstr(y, 5, "⑂", 1, C["tag"])
-                stdscr.addnstr(y, 7, s["label"], w - 8, C["muted"])
-                x = 7 + widths[s["group"]] + 2
+                if s.get("priority") in PRIORITIES:
+                    icon, _, role = PRIORITIES[s["priority"]]
+                    stdscr.addnstr(y, 7, icon, 1, C[role])
+                icon, role = status_look(s)
+                stdscr.addnstr(y, 9, icon, 1, C[role])
+                stdscr.addnstr(y, 11, s["label"], w - 12, C["muted"])
+                x = 11 + widths[s["group"]] + 2
                 stdscr.addnstr(y, x, fit(s["title"], w - x - 1, selected), w - x - 1, C["chosen"] if selected else C["text"])
                 continue
             if s["row"] == "project":
@@ -750,13 +783,7 @@ def tui():
         is asked for once."""
         root = issue_root(issue)
         if not root:
-            seen = list(dict.fromkeys(s["project"] for s in view["all"]))
-            choices = sorted(view.get("roots", {}).items(), key=lambda pr: seen.index(pr[0]) if pr[0] in seen else len(seen))
-            if not choices:
-                view["msg"] = "walle knows no repo yet; start a session in one first."
-                return
-            view["picking"] = {"issue": issue, "here": here, "choices": choices, "i": 0}
-            return
+            return pick_repo(issue, here, for_team=True)
         if not os.path.isdir(root):
             view["msg"] = f"{root} is gone."
             return
@@ -781,9 +808,11 @@ def tui():
         if ch == "r":
             view["msg"] = "Looking for issues…"
             fetch_issues(force=True)
-        elif ch in ("\n", "\r", curses.KEY_ENTER, "o", "n", "b"):
+        elif ch in ("\n", "\r", curses.KEY_ENTER, "o", "n", "b", "p"):
             if not cur or cur["row"] != "issue":
                 view["msg"] = "Pick an issue."
+            elif ch == "p":
+                pick_repo(cur)
             elif ch == "b":
                 subprocess.run(["open", cur["url"]])
                 view["msg"] = f"Opened {cur['label']} in the browser."
@@ -791,6 +820,17 @@ def tui():
                 start_issue(stdscr, cur, here=ch == "n")
         elif ch in ("t", "s", "x", "w", "e", " ", curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b"):
             view["msg"] = "That key works on sessions; tab switches."
+
+    def pick_repo(issue, here=False, for_team=False):
+        """The repo picker: for a Linear team's first issue, remembered for the team; on p, for this issue only."""
+        seen = list(dict.fromkeys(s["project"] for s in view["all"]))
+        choices = sorted(view.get("roots", {}).items(), key=lambda pr: seen.index(pr[0]) if pr[0] in seen else len(seen))
+        if not choices:
+            view["msg"] = "walle knows no repo yet; start a session in one first."
+            return
+        now = issue_root(issue)
+        at = next((n for n, (_, root) in enumerate(choices) if root == now), 0)
+        view["picking"] = {"issue": issue, "here": here, "choices": choices, "i": at, "team": for_team}
 
     def pick_key(stdscr, ch):
         p = view["picking"]
@@ -803,9 +843,12 @@ def tui():
             view["msg"] = "Not started."
         elif ch in ("\n", "\r", curses.KEY_ENTER):
             view.pop("picking")
-            team, root = p["issue"]["team"], p["choices"][p["i"]][1]
-            remember_team(team, root)
-            view["teams"][team.upper()] = root
+            root = p["choices"][p["i"]][1]
+            if p["team"]:
+                remember_team(p["issue"]["team"], root)
+                view["teams"][p["issue"]["team"].upper()] = root
+            else:
+                view["issue_roots"][p["issue"]["ref"]] = root
             start_issue(stdscr, p["issue"], p["here"])
 
     def switch_tab():

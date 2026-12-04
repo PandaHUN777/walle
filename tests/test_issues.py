@@ -7,9 +7,9 @@ from walle import issues
 from walle.worktrees import ticket_prompt
 
 
-def linear_node(key, state="Todo", kind="unstarted", updated="2026-12-01T10:00:00Z", labels=()):
+def linear_node(key, state="Todo", kind="unstarted", updated="2026-12-01T10:00:00Z", labels=(), priority=0):
     return {"identifier": key, "title": f"Title of {key}", "url": f"https://linear.app/x/issue/{key}",
-            "updatedAt": updated, "state": {"name": state, "type": kind}, "labels": {"nodes": [{"name": n} for n in labels]},
+            "updatedAt": updated, "priority": priority, "state": {"name": state, "type": kind}, "labels": {"nodes": [{"name": n} for n in labels]},
             "team": {"key": key.split("-")[0]}, "cycle": {"number": 3, "endsAt": "2026-12-16T00:00:00Z"}}
 
 
@@ -47,6 +47,15 @@ def test_linear_issues_go_in_progress_first_then_newest(http):
     found = issues.linear_issues("key")
     assert [i["key"] for i in found] == ["APP-3", "APP-2", "APP-1"]
     assert (found[0]["team"], found[0]["note"]) == ("APP", "Cycle 3")
+
+
+def test_linear_issues_of_a_stage_go_by_priority_then_none_last(http):
+    answers, _ = http
+    answers["https://api.linear.app"] = {"data": {"viewer": {"assignedIssues": {"nodes": [
+        linear_node("APP-1", updated="2026-12-03T10:00:00Z"), linear_node("APP-2", priority=4),
+        linear_node("APP-3", priority=1), linear_node("APP-4", "In Progress", "started", priority=4)]}}}}
+    found = issues.linear_issues("key")
+    assert [(i["key"], i["priority"]) for i in found] == [("APP-4", 4), ("APP-3", 1), ("APP-2", 4), ("APP-1", 0)]
 
 
 def test_a_refused_linear_key_says_so(http):
