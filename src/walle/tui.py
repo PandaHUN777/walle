@@ -156,13 +156,14 @@ def tui():
             for x in sessions:
                 if x["ref"] in view["pane_of"] and state_for(x) == "idle":
                     settle(view["pane_of"][x["ref"]])
+            guess_states(sessions)
         view["all"] = sessions
         view["roots"] = project_roots(sessions)
         view["worktrees"] = listed_worktrees(view["roots"])
 
     def scan():
         """Read the panes' hook states, noting when each was first seen; True when the panes themselves changed."""
-        sig, states, view["beside"] = pane_scan()
+        sig, states, view["guessed"], view["beside"] = pane_scan()
         seen, now = view.setdefault("seen", {}), time.time()
         for pane, state in states.items():
             if seen.get(pane, (None,))[0] != state:
@@ -182,6 +183,24 @@ def tui():
                     if last_turn(path) == "idle":
                         settle(pane)
         return changed
+
+    def guess_states(sessions):
+        """Put the state of a Claude started without walle's hooks (typed into a shell) on its pane, so its window
+        name shows a mark too; @walle_guess tells the next scan it's the list's guess, not a hook's."""
+        guessed, wanted = view.get("guessed", {}), {}
+        for x in sessions:
+            pane = view["pane_of"].get(x["ref"])
+            if pane and pane not in view["states"]:
+                wanted[pane] = state_for(x)
+        for pane in set(guessed) | set(wanted):
+            state = wanted.get(pane)
+            if state == guessed.get(pane):
+                continue
+            if state:
+                tmux("set-option", "-p", "-t", pane, "@walle_state", state, ";", "set-option", "-p", "-t", pane, "@walle_guess", "1")
+            else:
+                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state", ";", "set-option", "-p", "-u", "-t", pane, "@walle_guess")
+        view["guessed"] = {p: s for p, s in wanted.items() if s}
 
     def settle(pane):
         """Turn a state the hooks left behind into idle, on the pane too, so the window names follow."""

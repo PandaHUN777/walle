@@ -52,7 +52,9 @@ def tool_hook(state, matcher=None):
 # parallel, so matchers never overlap; they're synchronous so the states land in the order they happen.
 WALLE_HOOKS = json.dumps({"hooks": {
     # /clear leaves the old conversation in tmux's history; drop it with the conversation.
-    "SessionStart": [state_hook("idle"), pane_hook(f"tmux clear-history {PANE}", "clear")],
+    # A Claude with hooks takes the pane over from the list's guess (see guess_states in the list).
+    "SessionStart": [pane_hook(set_state("idle") + f" \\; set -pu {PANE} @walle_guess"),
+                     pane_hook(f"tmux clear-history {PANE}", "clear")],
     "UserPromptSubmit": [state_hook("working")],
     "PreToolUse": [tool_hook("working", f"^(?!({QUESTION_TOOLS})$)"), tool_hook("asking", f"^({QUESTION_TOOLS})$")],
     "PostToolUse": [tool_hook("working")],
@@ -158,19 +160,20 @@ def sync_window_names(sessions):
 
 def pane_scan():
     """One cheap look at this tmux session's panes: a fingerprint that changes when one opens, closes, moves or
-    restarts, {pane: state} as walle's hooks left it, and the pane shown beside the list."""
-    fmt = "#{pane_id} #{window_id} #{pane_pid} #{@agent_session}\t#{@walle_state}\t#{pane_width}"
-    me, sig, states, panes = my_pane(), [], {}, []
+    restarts, {pane: state} as walle's hooks left it, {pane: state} the list guessed for a Claude without them,
+    and the pane shown beside the list."""
+    fmt = "#{pane_id} #{window_id} #{pane_pid} #{@agent_session}\t#{@walle_state}\t#{pane_width}\t#{@walle_guess}"
+    me, sig, states, guessed, panes = my_pane(), [], {}, {}, []
     for line in tmux("list-panes", "-s", "-t", me or f"={TMUX_SESSION}:", "-F", fmt).stdout.splitlines():
-        head, state, width = (line.split("\t") + ["", ""])[:3]
+        head, state, width, guess = (line.split("\t") + ["", "", ""])[:4]
         pane, window = (head.split(" ") + [""])[:2]
         sig.append(head)
         if state:
-            states[pane] = state
+            (guessed if guess else states)[pane] = state
         panes.append((pane, window, int(width or 0)))
     my_window = next((w for p, w, _ in panes if p == me), None)
     beside = [(width, p) for p, w, width in panes if w == my_window and p != me]
-    return "\n".join(sig), states, max(beside)[1] if beside else None
+    return "\n".join(sig), states, guessed, max(beside)[1] if beside else None
 
 
 def find_pane(s, panes):
@@ -195,7 +198,8 @@ def close_session(s):
                 tmux("respawn-pane", "-k", "-t", pane, os.environ.get("SHELL", "/bin/zsh"))
                 tmux("clear-history", "-t", pane)
                 tmux("set-option", "-p", "-u", "-t", pane, "@agent_session")
-                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state", ";", "set-option", "-p", "-u", "-t", pane, "@walle_main")
+                tmux("set-option", "-p", "-u", "-t", pane, "@walle_state", ";", "set-option", "-p", "-u", "-t", pane, "@walle_main",
+                     ";", "set-option", "-p", "-u", "-t", pane, "@walle_guess")
             else:
                 tmux("kill-pane", "-t", pane)
             return f"Closed “{s['title'][:40]}”."

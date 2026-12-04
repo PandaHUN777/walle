@@ -134,7 +134,7 @@ walle runs its own tmux server, so your `~/.tmux.conf` isn't used. Your own tmux
 
 - **Your Claude settings stay untouched.** walle passes Claude its hooks (for the marks, and to clear the history on `/clear`) with `claude --settings`, only for the Claudes it starts.
 - **Claude runs with its classic renderer**, so the whole conversation is in tmux's history, where scroll mode and search reach it. Its downside: a reply taller than the pane can leave a repeated paragraph in the history while it streams.
-- **The marks change as Claude works**; new sessions, message counts, cost and git state follow within 5 seconds. A Claude you start yourself in a walle shell gets no hooks, so its mark comes from Claude's own status, every 5 seconds.
+- **The marks change as Claude works**; new sessions, message counts, cost and git state follow within 5 seconds. A Claude you start yourself in a walle shell gets no hooks, so its mark, in the list and the window names, comes from Claude's own status every 5 seconds.
 - **Each pane keeps its last 10,000 lines.** Older output is still in Claude's transcript: `⏎` on the session, or `walle resume`, opens it again.
 - **After updating walle**, `Ctrl-A [` twice restarts the list with the new code; the Claude sessions keep running.
 
