@@ -223,31 +223,48 @@ def size_hidden_windows():
             tmux("resize-window", "-t", window, "-x", str(main["width"]), "-y", str(main["height"]))
 
 
+SHELLS = ("zsh", "bash", "sh", "fish")
+
+
+def folder_name(path):
+    """A shell window's name: the folder it's in, ~ for home."""
+    if not path or Path(path) == HOME:
+        return "~"
+    return Path(path).name or path
+
+
 def sync_window_names(sessions):
     """Name every tmux window after the session it holds; panes move between windows when swapped."""
     titles = {x["ref"]: x["title"] for x in sessions}
-    fmt = "#{window_id}\t#{pane_id}\t#{@agent_session}\t#{@agents_role}\t#{pane_current_command}\t#{window_name}\t#{pane_pid}"
-    rows = [(line.split("\t") + [""] * 7)[:7]
+    fmt = ("#{window_id}\t#{pane_id}\t#{@agent_session}\t#{@agents_role}\t#{pane_current_command}\t#{window_name}"
+           "\t#{pane_pid}\t#{pane_current_path}\t#{@walle_shell}")
+    rows = [(line.split("\t") + [""] * 9)[:9]
             for line in tmux("list-panes", "-s", "-t", my_pane() or f"={TMUX_SESSION}:", "-F", fmt).stdout.splitlines()]
     if any(not ref and role != "sidebar" for _, _, ref, role, *_ in rows):
         by_pid = {}
         for x in sessions:
             if x.get("isLive") and x.get("pid"):
                 by_pid[str(x["pid"])] = by_pid[parent_pid(x["pid"])] = x["ref"]
-        rows = [(w, p, ref or by_pid.get(pid, ""), role, c, n, pid) for w, p, ref, role, c, n, pid in rows]
+        rows = [(w, p, ref or by_pid.get(pid, ""), role, c, n, pid, cwd, sh) for w, p, ref, role, c, n, pid, cwd, sh in rows]
     windows = {}
-    for window, pane, ref, role, command, name, _ in rows:
-        windows.setdefault(window, {"name": name, "panes": []})["panes"].append((ref, role, command))
+    for window, pane, ref, role, command, name, _, cwd, shell in rows:
+        windows.setdefault(window, {"name": name, "shell": shell, "panes": []})["panes"].append((ref, role, command, cwd))
     for window, w in windows.items():
         held = [p for p in w["panes"] if p[1] != "sidebar"]
+        shell = False
         if not held:
             want = "walle"
         else:
-            ref, _, command = held[0]
-            want = titles.get(ref) or ("shell" if command in ("zsh", "bash", "sh", "fish") else command or "shell")
+            ref, _, command, cwd = held[0]
+            shell = not titles.get(ref) and command in SHELLS
+            want = titles.get(ref) or (folder_name(cwd) if shell else command or "shell")
         want = want[:30]
         if want != w["name"]:
             tmux("rename-window", "-t", window, want)
+        if shell and w["shell"] != "1":
+            tmux("set-option", "-w", "-t", window, "@walle_shell", "1")
+        elif not shell and w["shell"]:
+            tmux("set-option", "-w", "-u", "-t", window, "@walle_shell")
 
 
 def pane_scan():
@@ -319,10 +336,11 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None, prompt=None):
     cwd = cwd or (s["cwd"] if s and s.get("cwd") and os.path.isdir(s["cwd"]) else str(HOME))
     existing = None if new or shell else find_pane(s, panes)
     if existing is None and shell:
-        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", "shell", "-c", cwd)
+        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", folder_name(cwd), "-c", cwd)
         existing = r.stdout.strip()
         if not existing:
             return f"tmux couldn't start a shell: {r.stderr.strip()[:150]}"
+        tmux("set-option", "-w", "-t", existing, "@walle_shell", "1")
     if existing is None:
         if new:
             argv, name = (["claude", "-n", label], label) if label else (["claude"], f"new: {s['project']}")
