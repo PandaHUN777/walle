@@ -10,7 +10,7 @@ from walle.worktrees import ticket_prompt
 def linear_node(key, state="Todo", kind="unstarted", updated="2026-12-01T10:00:00Z", labels=()):
     return {"identifier": key, "title": f"Title of {key}", "url": f"https://linear.app/x/issue/{key}",
             "updatedAt": updated, "state": {"name": state, "type": kind}, "labels": {"nodes": [{"name": n} for n in labels]},
-            "team": {"key": key.split("-")[0]}, "cycle": {"number": 3, "name": "Winter", "endsAt": "2026-12-16T00:00:00Z"}}
+            "team": {"key": key.split("-")[0]}, "cycle": {"number": 3, "endsAt": "2026-12-16T00:00:00Z"}}
 
 
 def github_issue(n, pr=False):
@@ -46,7 +46,7 @@ def test_linear_issues_go_in_progress_first_then_newest(http):
         linear_node("APP-3", "In Progress", "started")]}}}}
     found = issues.linear_issues("key")
     assert [i["key"] for i in found] == ["APP-3", "APP-2", "APP-1"]
-    assert (found[0]["team"], found[0]["note"], found[0]["cycle"]) == ("APP", "Cycle 3", "Winter")
+    assert (found[0]["team"], found[0]["note"]) == ("APP", "Cycle 3")
 
 
 def test_a_refused_linear_key_says_so(http):

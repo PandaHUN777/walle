@@ -20,7 +20,7 @@ REFRESH = 300
 TIMEOUT = 15
 LINEAR_QUERY = """{ viewer { assignedIssues(first: 100, filter: {cycle: {isActive: {eq: true}},
   state: {type: {nin: ["completed", "canceled"]}}}) { nodes { identifier title url updatedAt state { name type }
-  labels { nodes { name } } team { key } cycle { number name endsAt } } } } }"""
+  labels { nodes { name } } team { key } cycle { number endsAt } } } } }"""
 STAGES = {"started": 0, "unstarted": 1, "backlog": 2, "triage": 3}
 GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 
@@ -72,7 +72,7 @@ def linear_issues(key):
             "url": n["url"], "status": n["state"]["name"], "stage": n["state"]["type"],
             "labels": [x["name"] for x in n["labels"]["nodes"]], "updated": iso_ms(n["updatedAt"]), "team": team,
             "group": f"linear:{team}:{cycle.get('number')}", "heading": team,
-            "note": f"Cycle {cycle.get('number')}", "cycle": plain(cycle.get("name")), "ends": iso_ms(cycle.get("endsAt")),
+            "note": f"Cycle {cycle.get('number')}", "ends": iso_ms(cycle.get("endsAt")),
         })
     return sorted(out, key=lambda i: (i["group"], STAGES.get(i["stage"], 9), -(i["updated"] or 0)))
 
@@ -210,7 +210,7 @@ def rows(cache, query=""):
         for gid, items in groups.items():
             first = items[0] if items else {"heading": os.path.basename(sid.split(":", 1)[-1]), "note": "Linear" if sid == "linear" else "GitHub"}
             out.append({"row": "heading", "ref": f"group:{gid}", "title": first["heading"], "note": first["note"],
-                        "cycle": first.get("cycle"), "ends": first.get("ends"), "error": src.get("error"),
+                        "ends": first.get("ends"), "error": src.get("error"),
                         "at": src.get("at"), "count": len(items)})
             out += [{**i, "row": "issue"} for i in items]
     return out

@@ -57,6 +57,7 @@ HELP = [
     ("issue n", "Claude in its repo, no worktree"),
     ("issue b", "open it in the browser"),
     ("⑂", "a worktree named after the issue exists"),
+    ("✓ 2m  ✕ 2m", "a heading's issues checked 2 minutes ago; ✕ the check since then failed"),
     ("", ""),
     ("✻", "working"),
     ("!", "needs your OK or an answer"),
@@ -113,9 +114,9 @@ def short_model(model):
     return f"{name} {'.'.join(version)}".strip()
 
 
-def ago(ms, what="updated"):
+def ago(ms):
     when = age(ms)
-    return f"{what} just now" if when == "now" else f"{what} {when} ago"
+    return "updated now" if when == "now" else f"updated {when} ago"
 
 
 def tokens(n):
@@ -337,14 +338,17 @@ def tui():
         return text[:room - 1] + "…"
 
     def issue_details(cur, C, flow, spread):
-        """Below the Issues tab: an issue's status, labels, age and where its work goes; a heading's freshness."""
+        """Below the Issues tab: an issue's status, labels, age and where its work goes; when a heading was checked."""
         gap = ("  ", C["rule"], True)
         if cur["row"] == "heading":
-            lead = [(cur["note"], C["soft"], False)] + ([gap, (cur["cycle"], C["muted"], False)] if cur.get("cycle") else [])
-            when = [("checking…", C["muted"], False)] if view["fetching"] else (
-                [(ago(cur["at"], "checked") if cur.get("at") else "never checked", C["muted"], False)])
             error = [(cur["error"], C["error"], False)] if cur.get("error") else []
-            return flow(lead, 2) + spread(error, when)
+            if view["fetching"]:
+                when = [(SPINNER[int(time.time() * 4) % len(SPINNER)], C["accent"], False)]
+            elif cur.get("at"):
+                when = [("✕ " if error else "✓ ", C["error"] if error else C["success"], False), (age(cur["at"]), C["muted"], False)]
+            else:
+                when = []
+            return spread(error, when) if error or when else []
         lead = [(cur["status"], C["soft"], False)]
         for label in cur["labels"][:4]:
             lead += [gap, (label, C["muted"], False)]
