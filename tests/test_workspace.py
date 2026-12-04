@@ -1,3 +1,5 @@
+import io
+import json
 import subprocess
 
 import pytest
@@ -54,3 +56,66 @@ def test_hidden_windows_keep_their_size_while_zoomed_or_without_the_list(fake_tm
     state["windows"] = [("@1", 1, 1, 165, 50, "latest", zoomed), ("@2", 0, 1, 100, 50, "manual", 0)]
     workspace.size_hidden_windows()
     assert calls == []
+
+
+def status_input(tmp_path, **extra):
+    return json.dumps({"cwd": str(tmp_path), "workspace": {"project_dir": str(tmp_path)}, **extra})
+
+
+@pytest.fixture
+def statusline(fake_tmux, tmp_path, monkeypatch):
+    """cmd_statusline in walle's tmux, with your settings in tmp_path/home and the project in tmp_path."""
+    monkeypatch.setattr(workspace, "in_tmux", lambda: True)
+    monkeypatch.setattr(workspace, "CLAUDE", tmp_path / "home")
+
+    def run(text):
+        monkeypatch.setattr("sys.stdin", io.StringIO(text))
+        workspace.cmd_statusline()
+    return run
+
+
+def settings(folder, command):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "settings.json").write_text(json.dumps({"statusLine": {"type": "command", "command": command}}))
+
+
+def test_statusline_puts_the_plan_usage_on_tmux_options(statusline, fake_tmux, tmp_path):
+    _, calls = fake_tmux
+    statusline(status_input(tmp_path, rate_limits={"five_hour": {"used_percentage": 41.6, "resets_at": 1800000000},
+                                                   "seven_day": {"used_percentage": 18, "resets_at": 1800500000}}))
+    assert calls == [("set", "-g", "@walle_usage_5h", "42", ";", "set", "-g", "@walle_usage_5h_reset", "1800000000", ";",
+                      "set", "-g", "@walle_usage_7d", "18", ";", "set", "-g", "@walle_usage_7d_reset", "1800500000")]
+
+
+@pytest.mark.parametrize("limits", [None, {}, {"five_hour": {"used_percentage": 10}}, "nonsense"],
+                         ids=["no plan limits", "empty", "no reset time", "not an object"])
+def test_statusline_leaves_the_usage_alone_without_limits(statusline, fake_tmux, tmp_path, limits):
+    _, calls = fake_tmux
+    statusline(status_input(tmp_path, **({"rate_limits": limits} if limits is not None else {})))
+    assert calls == []
+
+
+def test_statusline_runs_your_own_status_line_with_claudes_input(statusline, tmp_path, capfd):
+    settings(tmp_path / "home", "printf 'mine: '; cat")
+    text = status_input(tmp_path)
+    statusline(text)
+    assert capfd.readouterr().out == "mine: " + text
+
+
+def test_statusline_takes_the_projects_status_line_over_yours(statusline, tmp_path, capfd):
+    settings(tmp_path / "home", "echo yours")
+    settings(tmp_path / ".claude", "echo project")
+    statusline(status_input(tmp_path))
+    assert capfd.readouterr().out == "project\n"
+
+
+def test_statusline_prints_nothing_without_a_status_line_of_yours(statusline, tmp_path, capfd):
+    statusline("not json")
+    assert capfd.readouterr().out == ""
+
+
+def test_claude_gets_walles_status_line_with_its_hooks(monkeypatch):
+    monkeypatch.setattr(workspace, "in_tmux", lambda: True)
+    argv = workspace.with_hooks(["claude", "--resume", "x"])
+    passed = json.loads(argv[argv.index("--settings") + 1])
+    assert passed["statusLine"]["command"].endswith("_statusline") and "Stop" in passed["hooks"]

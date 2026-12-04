@@ -13,6 +13,7 @@ A tmux workspace for Claude Code, in plain Python (3.9+, no packages) with curse
 - Reuse a role before adding one. The look: an orange accent (`accent`, `brand`), lavender for what's selected (`selection`, `selected`, `❯` before it), green `success`, red `error`, grey `muted` text, no background bands.
 - Style options in tmux take no formats: set them in `styles.conf` with `set -gF`.
 - Separate parts with spaces in logical groups, as the key hints do: one space inside a group, two between groups (`opus 5.5 high  96k ctx ↻1`). No ` · ` dots or other drawn separators between items; words can join parts too (`New worktree in walle`). The `│` bars in the tmux status bar stay.
+- In the tmux status bar, `label value` items stay one space apart (`cpu 12% mem 3.4G`, `5h 42% 7d 18%`); the wider gap is only between window names.
 
 ## Conventions
 

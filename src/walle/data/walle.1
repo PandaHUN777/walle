@@ -246,6 +246,21 @@ back
 .Pp
 The status bar shows the CPU (100% is one core, as in Activity Monitor) and
 memory of everything in the workspace.
+On the right, on Pro, Max and Ultra plans, how much of Claude's limits you've
+used, like
+.Ql 5h 42% 7d 18% :
+the 5-hour and the weekly limit.
+A number turns orange from 70% and red from 90%.
+The numbers come once a Claude started by walle has replied, and update while
+one draws its screen; each one goes once its limit resets, until a Claude
+reports it again.
+After them comes the one key the bar shows,
+.Ql Ctrl-A \&[
+back to the list; the others are here and under
+.Sq \&?
+in the list.
+A narrow terminal drops the weekly limit first, then
+.Ql Ctrl-A \&[ .
 .Sh WORKTREES
 .Sq t
 in the list opens a form in the middle of the workspace:
@@ -408,9 +423,12 @@ Gitignored files to copy into a new worktree, one per line.
 Your Claude settings stay untouched.
 walle passes Claude its hooks (for the marks, and to clear the history on
 .Ql /clear )
-with
+and a status line (for the plan's usage in the status bar) with
 .Ql claude --settings ,
 only for the Claudes it starts.
+Its status line runs yours, from
+.Ql statusLine
+in the project's or your Claude settings, and shows what it prints.
 .It
 Claude runs with its classic renderer, so the whole conversation is in tmux's
 history, where scroll mode and search reach it.

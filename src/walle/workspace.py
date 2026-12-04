@@ -1,4 +1,4 @@
-"""walle's tmux workspace: its server, the sessions list pane, Claude's panes and the hooks passed to Claude."""
+"""walle's tmux workspace: its server, the sessions list pane, Claude's panes and the settings passed to Claude."""
 
 import json
 import os
@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .common import HOME
+from .common import CLAUDE, HOME
 from .sessions import QUESTION_TOOLS, STATES
 
 
@@ -52,7 +52,7 @@ def tool_hook(state, matcher=None):
 
 # Passed with `claude --settings`, so the user's own settings stay untouched. Hooks matching the same event run in
 # parallel, so matchers never overlap; they're synchronous so the states land in the order they happen.
-WALLE_HOOKS = json.dumps({"hooks": {
+WALLE_HOOKS = {"hooks": {
     # /clear leaves the old conversation in tmux's history; drop it with the conversation.
     # A Claude with hooks takes the pane over from the list's guess (see guess_states in the list).
     "SessionStart": [pane_hook(set_state("idle") + f" \\; set -pu {PANE} @walle_guess"),
@@ -66,7 +66,7 @@ WALLE_HOOKS = json.dumps({"hooks": {
     "Stop": [state_hook("idle")],
     "StopFailure": [state_hook("idle")],
     "SessionEnd": [state_hook(None, "prompt_input_exit|logout|other")],
-}})
+}}
 
 
 # ---------- tmux ----------
@@ -99,10 +99,64 @@ def tmux_argv(*args):
 
 
 def with_hooks(argv):
-    """argv, plus walle's hooks when it starts Claude (not `claude attach`) in walle's tmux."""
+    """argv, plus walle's hooks and status line when it starts Claude (not `claude attach`) in walle's tmux."""
     if argv[0] == "claude" and argv[1:2] != ["attach"] and in_tmux():
-        return [*argv, "--settings", WALLE_HOOKS]
+        status = {"type": "command", "command": shlex.join([walle_bin(), "_statusline"])}
+        return [*argv, "--settings", json.dumps({**WALLE_HOOKS, "statusLine": status})]
     return argv
+
+
+# ---------- plan usage ----------
+
+LIMITS = {"five_hour": "5h", "seven_day": "7d"}
+
+
+def report_usage(rate_limits):
+    """Put the plan's limits on tmux options for the status bar: @walle_usage_5h (percent used) and
+    @walle_usage_5h_reset (epoch seconds), the same for 7d. A limit Claude doesn't report keeps its last value."""
+    args = []
+    for key, label in LIMITS.items():
+        limit = rate_limits.get(key) if isinstance(rate_limits, dict) else None
+        try:
+            used, resets = round(float(limit["used_percentage"])), int(limit["resets_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        args += ["set", "-g", f"@walle_usage_{label}", str(used), ";",
+                 "set", "-g", f"@walle_usage_{label}_reset", str(resets), ";"]
+    if args:
+        tmux(*args[:-1])
+
+
+def own_statusline(project):
+    """Your own statusLine command, which walle's replaces: from the project's local and shared settings, then yours."""
+    for path in (Path(project) / ".claude" / "settings.local.json", Path(project) / ".claude" / "settings.json",
+                 CLAUDE / "settings.json"):
+        try:
+            status = json.loads(path.read_text()).get("statusLine")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(status, dict):
+            return status.get("command") if status.get("type") == "command" else None
+    return None
+
+
+def cmd_statusline():
+    """Claude's status line in walle: report the plan's usage to the bar, then print your own status line."""
+    raw = sys.stdin.read()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    data = data if isinstance(data, dict) else {}
+    if in_tmux():
+        report_usage(data.get("rate_limits"))
+    workspace = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
+    command = own_statusline(workspace.get("project_dir") or data.get("cwd") or os.getcwd())
+    if command:
+        try:
+            subprocess.run([shutil.which("bash") or "/bin/sh", "-c", command], input=raw, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def tmux(*args):

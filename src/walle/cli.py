@@ -33,7 +33,7 @@ from pathlib import Path
 from .common import HOME, WalleError, parse_duration, sh_quote
 from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash
 from .worktrees import cleanup_plan, create_worktree, do_cleanup, inside, parse_spec, repo_root, ticket_prompt
-from .workspace import cmd_fit, cmd_sidebar, cmd_stop, cmd_tmux, with_hooks
+from .workspace import cmd_fit, cmd_sidebar, cmd_statusline, cmd_stop, cmd_tmux, with_hooks
 from .tui import tui
 
 MANUAL = Path(__file__).resolve().parent / "data" / "walle.1"
@@ -122,6 +122,9 @@ def cmd_clean(target, yes):
 def main():
     if len(sys.argv) == 1:
         return cmd_tmux()
+    if sys.argv[1] == "_statusline":
+        # Claude's status line in walle's tmux (with_hooks passes it); not for typing.
+        return cmd_statusline()
     if sys.argv[1] == "_worktree":
         # The new-worktree popup the list opens; not for typing.
         wp = argparse.ArgumentParser(prog="walle _worktree")
