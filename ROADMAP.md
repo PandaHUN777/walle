@@ -11,9 +11,6 @@ What's planned for walle, then ideas that aren't decided yet. Done work is in th
 - [ ] Refresh when the files change
 - [ ] Built-in colouring, with `delta` or `glow` when installed
 
-**Worktree setup.** Creating a worktree with `t` works, but its screen is rough.
-- [ ] Rework the worktree setup screen
-
 **Start anywhere.** A folder that isn't in the list yet takes a shell, `cd` and `walle new` today.
 - [ ] A key in the list that asks for a folder, with Tab completion, and starts Claude there
 

@@ -6,7 +6,7 @@
   walle resume ID [--print]
   walle trash ID... [--yes]
   walle prune [--empty] [--older-than 30d] [--project TEXT] [--agent A] [--yes]
-  walle new [TICKET|name [title...]] [--no-start]
+  walle new [TICKET|name [title...]] [--type TYPE] [--branch NAME] [--no-start]
                              Claude in a worktree <repo>/.worktrees/<name> of the repo you're in
                              (created if needed); without a name or outside git, Claude right here
   walle clean NAME|PATH [--yes]
@@ -18,7 +18,8 @@
 ID is `claude:<uuid>`, `cursor:<uuid>`, or a unique prefix of the uuid.
 Trashed sessions go to the macOS Trash, so they can be restored from Finder.
 
-Environment: WALLE_BRANCH_PREFIX (default "feature/"), WALLE_START (folder the workspace starts in,
+Environment: WALLE_BRANCH_TYPES (default "feature bugfix hotfix chore release"; the first is the default),
+WALLE_TICKET_PROMPT (Claude's first message in a new ticket worktree, {ticket} for the ticket; "" for none), WALLE_START (folder the workspace starts in,
 default the current one), WALLE_WIDTH (list width, default 20%), WALLE_DERIVED_DATA_ROOT (default
 Xcode's DerivedData location), WALLE_CLAUDE_TUI (classic, or fullscreen for Claude's fullscreen renderer).
 """
@@ -32,7 +33,7 @@ import time
 
 from .common import HOME, WalleError, parse_duration, sh_quote
 from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash
-from .worktrees import cleanup_plan, create_worktree, do_cleanup, inside, repo_root
+from .worktrees import cleanup_plan, create_worktree, do_cleanup, inside, parse_spec, repo_root, ticket_prompt
 from .workspace import cmd_fit, cmd_sidebar, cmd_stop, cmd_tmux, with_hooks
 from .tui import tui
 
@@ -45,7 +46,7 @@ def interactive():
         return
     what, s = picked
     if what in ("new", "start"):
-        return start_claude(s["cwd"], s.get("label"))
+        return start_claude(s["cwd"], s.get("label"), s.get("prompt"))
     command, cwd = resume_command(s)
     if s["cwd"] and not cwd:
         print(f"note: {s['cwd']} no longer exists; starting from your home folder", file=sys.stderr)
@@ -58,16 +59,17 @@ def interactive():
     os.execvp(argv[0], with_hooks(argv))
 
 
-def start_claude(cwd, label=None):
-    """Replace walle with a new Claude session in cwd, named label."""
+def start_claude(cwd, label=None, prompt=None):
+    """Replace walle with a new Claude session in cwd, named label, prompt its first message."""
     cwd = cwd if cwd and os.path.isdir(cwd) else str(HOME)
     argv = ["claude", "-n", label] if label else ["claude"]
+    tail = [prompt] if prompt else []
     os.chdir(cwd)
-    print(f"$ cd {sh_quote(cwd)} && {shlex.join(argv)}")
-    os.execvp(argv[0], with_hooks(argv))
+    print(f"$ cd {sh_quote(cwd)} && {shlex.join(argv + tail)}")
+    os.execvp(argv[0], with_hooks(argv) + tail)
 
 
-def cmd_new(words, no_start):
+def cmd_new(words, no_start, kind=None, branch=None):
     here = os.getcwd()
     if not words:
         if no_start:
@@ -77,13 +79,15 @@ def cmd_new(words, no_start):
     if not root:
         print("walle: not in a git repo, so no worktree; starting Claude here", file=sys.stderr)
         return start_claude(here, " ".join(words))
+    spec = parse_spec(" ".join(words))
+    fresh = bool(spec) and not os.path.isdir(os.path.join(root, ".worktrees", spec["name"]))
     try:
-        wt, label, notes = create_worktree(root, " ".join(words))
+        wt, label, notes = create_worktree(root, " ".join(words), kind, branch)
     except WalleError as e:
         raise SystemExit(f"walle: {e}")
     print(f"{wt.replace(str(HOME), '~')}: " + " ".join(notes))
     if not no_start:
-        start_claude(wt, label)
+        start_claude(wt, label, ticket_prompt(spec["ticket"]) if fresh else None)
 
 
 def cmd_clean(target, yes):
@@ -115,6 +119,15 @@ def cmd_clean(target, yes):
 def main():
     if len(sys.argv) == 1:
         return cmd_tmux()
+    if sys.argv[1] == "_worktree":
+        # The new-worktree popup the list opens; not for typing.
+        wp = argparse.ArgumentParser(prog="walle _worktree")
+        wp.add_argument("root")
+        wp.add_argument("--pane", required=True)
+        wp.add_argument("--result", required=True)
+        a = wp.parse_args(sys.argv[2:])
+        from .popup import popup_main
+        return popup_main(a.root, a.pane, a.result)
     ap = argparse.ArgumentParser(prog="walle", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list")
@@ -135,6 +148,8 @@ def main():
     p.add_argument("--yes", action="store_true", help="trash them; without it, only print")
     p = sub.add_parser("new", help="Claude in a worktree <repo>/.worktrees/<name> of this repo (plain Claude without a name)")
     p.add_argument("words", nargs="*", metavar="TICKET|name [title]")
+    p.add_argument("--type", help="type of a new branch (feature, bugfix…); the first of WALLE_BRANCH_TYPES by default")
+    p.add_argument("--branch", help="the branch to use or create, instead of looking for one")
     p.add_argument("--no-start", action="store_true", help="only prepare the worktree")
     p = sub.add_parser("clean", help="remove a worktree with its DerivedData, sessions and (if merged) branch")
     p.add_argument("target", metavar="NAME|PATH")
@@ -154,7 +169,7 @@ def main():
     if a.cmd == "fit":
         return cmd_fit()
     if a.cmd == "new":
-        return cmd_new(a.words, a.no_start)
+        return cmd_new(a.words, a.no_start, a.type, a.branch)
     if a.cmd == "clean":
         return cmd_clean(a.target, a.yes)
     if a.cmd == "stop":

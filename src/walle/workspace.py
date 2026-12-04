@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -236,9 +237,9 @@ def close_session(s):
     return "Couldn't find where that session runs."
 
 
-def tmux_open(s, new=False, shell=False, cwd=None, label=None):
+def tmux_open(s, new=False, shell=False, cwd=None, label=None, prompt=None):
     """Show session s in the pane right of the list; new=True starts Claude in its folder, shell=True a shell there.
-    cwd and label override the folder and name the new Claude session (`claude -n`)."""
+    cwd and label override the folder and name the new Claude session (`claude -n`); prompt is its first message."""
     me = my_pane()
     panes = tmux_panes()
     my_window = next((p["window"] for p in panes if p["pane"] == me), None)
@@ -261,7 +262,8 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None):
             argv, name = ["claude", "--resume", s["id"]], s["title"]
         else:
             argv, name = ["cursor-agent", "--resume", s["id"]], s["title"]
-        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(with_hooks(argv)))
+        argv = with_hooks(argv) + ([prompt] if new and prompt else [])
+        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(argv))
         existing = r.stdout.strip()
         if not existing:
             return f"tmux couldn't start it: {r.stderr.strip()[:150]}"
@@ -277,6 +279,25 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None):
         tmux("swap-pane", "-d", "-s", existing, "-t", main)
     tmux("select-pane", "-t", existing)
     return ""
+
+
+def popup_ok():
+    """display-popup with a title and border style needs tmux 3.3."""
+    m = re.search(r"(\d+)\.(\d+)", subprocess.run(["tmux", "-V"], capture_output=True, text=True).stdout)
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (3, 3)
+
+
+def open_popup(root, result):
+    """The new-worktree form in a popup over the middle of the workspace; it writes what it did to the file result.
+    Returns the tmux client process, which ends when the popup closes; the list doesn't wait for it."""
+    me = my_pane()
+    size = tmux("display-message", "-p", "-t", me, "#{window_width} #{window_height}").stdout.split()
+    width, height = (int(size[0]), int(size[1])) if len(size) == 2 else (80, 24)
+    command = shlex.join([walle_bin(), "_worktree", root, "--pane", me, "--result", result])
+    return subprocess.Popen(
+        tmux_argv("display-popup", "-t", me, "-E", "-b", "rounded", "-d", root, "-T", f" New worktree · {Path(root).name} ",
+                  "-w", str(min(76, width - 2)), "-h", str(min(18, height - 2)), command),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=tmux_env())
 
 
 def side_width(window):

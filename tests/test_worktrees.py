@@ -6,7 +6,10 @@ import pytest
 from conftest import commit, git
 from walle import worktrees
 from walle.common import WalleError
-from walle.worktrees import cleanup_plan, create_worktree, do_cleanup
+from walle.worktrees import (
+    branch_types, clean_name, cleanup_plan, create_worktree, do_cleanup, lookup, parse_spec, session_label,
+    ticket_prompt, title_case
+)
 
 
 def branch_of(wt):
@@ -22,18 +25,38 @@ def session(cwd, live=False):
 def test_new_ticket_gets_a_feature_branch_from_origin_head(repo):
     wt, label, notes = create_worktree(str(repo), "abc-123 Login page")
     assert wt == str(repo / ".worktrees" / "ABC-123")
-    assert label == "ABC-123 Login page"
+    assert label == "ABC-123: Login Page"
     assert branch_of(wt) == "feature/ABC-123-login-page"
     assert notes == ["New branch feature/ABC-123-login-page from origin/main."]
     assert "/.worktrees/" in (repo / ".git" / "info" / "exclude").read_text().splitlines()
     assert git(repo, "status", "--porcelain") == ""
 
 
-def test_branch_prefix_comes_from_the_environment(repo, monkeypatch):
-    monkeypatch.setenv("WALLE_BRANCH_PREFIX", "me/")
-    wt, _, _ = create_worktree(str(repo), "try new parser")
+def test_first_branch_type_from_the_environment_is_the_default(repo, monkeypatch):
+    monkeypatch.setenv("WALLE_BRANCH_TYPES", "me/ feature")
+    wt, label, _ = create_worktree(str(repo), "try new parser")
     assert wt.endswith("/.worktrees/try-new-parser")
     assert branch_of(wt) == "me/try-new-parser"
+    assert label == "Try New Parser"
+
+
+def test_branch_types_from_git_config_win_over_the_environment(repo, monkeypatch):
+    assert branch_types(str(repo)) == ["feature", "bugfix", "hotfix", "chore", "release"]
+    monkeypatch.setenv("WALLE_BRANCH_TYPES", "feat,fix")
+    assert branch_types(str(repo)) == ["feat", "fix"]
+    git(repo, "config", "walle.branchTypes", "chore feature")
+    assert branch_types(str(repo)) == ["chore", "feature"]
+
+
+def test_type_and_branch_can_be_given(repo):
+    wt, label, notes = create_worktree(str(repo), "ABC-11 crash", kind="bugfix")
+    assert branch_of(wt) == "bugfix/ABC-11-crash"
+    assert label == "ABC-11: Crash"
+    wt, label, _ = create_worktree(str(repo), "ABC-12", branch="hotfix/ABC-12-fix-the-login-on-ios")
+    assert branch_of(wt) == "hotfix/ABC-12-fix-the-login-on-ios"
+    assert label == "ABC-12: Fix the Login on Ios"
+    with pytest.raises(WalleError, match="valid branch"):
+        create_worktree(str(repo), "ABC-13", branch="bad..name")
 
 
 def test_ticket_reuses_a_local_branch_with_it_in_the_name(repo):
@@ -60,7 +83,7 @@ def test_running_it_again_reuses_the_worktree(repo):
     first, _, _ = create_worktree(str(repo), "ABC-1 one")
     again, label, notes = create_worktree(str(repo), "ABC-1 one")
     assert again == first
-    assert label == "ABC-1 one"
+    assert label == "ABC-1: One"
     assert notes == ["Reusing .worktrees/ABC-1."]
 
 
@@ -89,6 +112,66 @@ def test_xcode_worktree_gets_its_own_derived_data(repo):
 def test_needs_a_ticket_or_name(repo):
     with pytest.raises(WalleError):
         create_worktree(str(repo), "  ")
+
+
+# ---------- names ----------
+
+def test_clean_name_keeps_letters_digits_dashes_and_underscores():
+    assert clean_name("ABC-123 login  page") == "ABC-123-login-page"
+    assert clean_name(" -fix/the: crash!-- now_ok") == "fixthe-crash-now_ok"
+
+
+def test_parse_spec_splits_the_ticket_from_its_title():
+    assert parse_spec("abc-123 Login Page") == {"name": "ABC-123", "ticket": "ABC-123", "branch": "ABC-123-login-page"}
+    assert parse_spec("ABC-123") == {"name": "ABC-123", "ticket": "ABC-123", "branch": "ABC-123"}
+    assert parse_spec("Try new_parser") == {"name": "try-new_parser", "ticket": None, "branch": "try-new_parser"}
+    assert parse_spec(" - ") is None
+
+
+def test_title_case_follows_apple_title_style():
+    assert title_case("fix crash on login".split()) == ["Fix", "Crash", "on", "Login"]
+    assert title_case("on the way to".split()) == ["On", "the", "Way", "To"]
+    assert title_case("update API for iOS 2024".split()) == ["Update", "API", "for", "iOS", "2024"]
+
+
+def test_session_label_comes_from_the_branch():
+    assert session_label("bugfix/ABC-123-fix-crash-on-login", "ABC-123") == "ABC-123: Fix Crash on Login"
+    assert session_label("someone/abc-7-thing", "ABC-7") == "ABC-7: Thing"
+    assert session_label("feature/ABC-8", "ABC-8") == "ABC-8"
+    assert session_label("chore/try-new_parser") == "Try New Parser"
+
+
+def test_ticket_prompt_can_be_changed_or_turned_off(monkeypatch):
+    assert "ABC-1" in ticket_prompt("ABC-1")
+    assert ticket_prompt(None) is None
+    monkeypatch.setenv("WALLE_TICKET_PROMPT", "Look up {ticket} in Jira.")
+    assert ticket_prompt("ABC-1") == "Look up ABC-1 in Jira."
+    monkeypatch.setenv("WALLE_TICKET_PROMPT", "")
+    assert ticket_prompt("ABC-1") is None
+
+
+# ---------- lookup ----------
+
+def test_lookup_lists_local_branches_first_then_origin_and_where_they_are(repo):
+    git(repo, "branch", "bugfix/ABC-5-one")
+    git(repo, "branch", "feature/ABC-5-two")
+    git(repo, "branch", "feature/ABC-55-other")
+    git(repo, "push", "-q", "origin", "main:someone/ABC-5-three", "main:feature/ABC-5-two")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "worktree", "add", "-q", str(repo.parent / "elsewhere"), "feature/ABC-5-two")
+    found = lookup(str(repo), parse_spec("ABC-5"))
+    assert found == [
+        {"name": "bugfix/ABC-5-one", "remote": None, "worktree": None},
+        {"name": "feature/ABC-5-two", "remote": None, "worktree": str(repo.parent / "elsewhere")},
+        {"name": "someone/ABC-5-three", "remote": "origin/someone/ABC-5-three", "worktree": None},
+    ]
+
+
+def test_lookup_finds_a_name_under_any_type(repo):
+    git(repo, "branch", "chore/try-parser")
+    git(repo, "branch", "try-parser-two")
+    assert [b["name"] for b in lookup(str(repo), parse_spec("try parser"))] == ["chore/try-parser"]
+    assert lookup(str(repo), parse_spec("nothing")) == []
 
 
 # ---------- clean ----------

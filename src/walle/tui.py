@@ -1,7 +1,9 @@
 """The sessions list."""
 
+import json
 import os
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -10,9 +12,10 @@ from .sessions import (
     SPINNER, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
     session_state, tree
 )
-from .worktrees import cleanup_plan, create_worktree, do_cleanup, git_state, repo_root
+from .worktrees import cleanup_plan, do_cleanup, git_state, repo_root
 from .workspace import (
-    close_session, find_pane, in_tmux, pane_scan, prefix_label, sync_window_names, tmux, tmux_open, tmux_panes
+    close_session, find_pane, in_tmux, open_popup, pane_scan, popup_ok, prefix_label, sync_window_names, tmux,
+    tmux_open, tmux_panes
 )
 
 
@@ -28,7 +31,7 @@ HELP = [
     ("↑ ↓  j k", "move"),
     ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
     ("n", "new Claude in that folder"),
-    ("t", "new worktree in that repo (ticket or name, then title), Claude in it"),
+    ("t", "new worktree in that repo: ticket or name, then its branch; Claude in it"),
     ("s", "shell in that folder: cd anywhere, then run claude"),
     ("x", "close a running session"),
     ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions"),
@@ -539,8 +542,33 @@ def tui():
             if view.get("done"):
                 return None if view["done"][0] == "quit" else view["done"]
 
+    def check_popup():
+        """Pick up what the new-worktree popup did once it wrote it down, or why it couldn't open."""
+        proc, path = view.get("popup") or (None, None)
+        if not proc:
+            return
+        try:
+            text = Path(path).read_text()
+        except OSError:
+            text = ""
+        if not text and proc.poll() is None:
+            return
+        view.pop("popup")
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        if text:
+            done = json.loads(text)
+            view["msg"] = done["msg"]
+            load()
+            view["selref"], view["due"] = done["selref"], time.time() + 2.5
+        elif proc.returncode:
+            view["msg"] = "The worktree popup couldn't open: " + proc.stderr.read().strip()[:150]
+
     def step(stdscr):
         if True:
+            check_popup()
             items = shown()
             view["items"] = items
             refs = [x["ref"] for x in items]
@@ -605,23 +633,25 @@ def tui():
                 if not root:
                     view["msg"] = f"{cur['project']} isn't a git repo; n starts Claude there."
                     return
-                bar_h = -(-len(BAR) // max(1, (stdscr.getmaxyx()[1] - 1) // 13))
-                spec = prompt(stdscr, h - bar_h - 2, f" {Path(root).name}: ticket or name, title: ")
-                if not spec or not spec.strip():
+                if tmux_mode and popup_ok():
+                    if view.get("popup"):
+                        view["msg"] = "The worktree popup is already open."
+                        return
+                    fd, path = tempfile.mkstemp(prefix="walle-worktree-", suffix=".json")
+                    os.close(fd)
+                    view["popup"] = (open_popup(root, path), path)
                     return
-                view["msg"] = "Creating the worktree…"
-                draw(stdscr, items)
-                try:
-                    wt, label, notes = create_worktree(root, spec)
-                except WalleError as e:
-                    view["msg"] = str(e)
+                from .popup import worktree_form
+                made = worktree_form(stdscr, root, palette)
+                if not made:
                     return
                 if not tmux_mode:
-                    view["done"] = ("start", {"cwd": wt, "label": label})
+                    view["done"] = ("start", made)
                     return
-                view["msg"] = tmux_open(None, new=True, cwd=wt, label=label) or " ".join([f"Started “{label}”."] + notes)
+                view["msg"] = (tmux_open(None, new=True, cwd=made["cwd"], label=made["label"], prompt=made["prompt"])
+                               or " ".join([f"Started “{made['label']}”."] + made["notes"]))
                 load()
-                view["selref"], view["due"] = f"worktree:{wt}", time.time() + 2.5
+                view["selref"], view["due"] = f"worktree:{made['cwd']}", time.time() + 2.5
             elif ch == "x" and cur:
                 if cur["row"] != "session":
                     view["msg"] = "x closes a session; pick one."

@@ -11,9 +11,6 @@ from .common import HOME, WalleError, size
 from .sessions import move_to_trash
 
 
-TICKET = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$", re.I)
-
-
 def git(cwd, *args, timeout=120):
     try:
         return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=timeout)
@@ -62,23 +59,70 @@ def inside(path, folder):
     return False
 
 
-def slug(text):
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].rstrip("-")
+BRANCH_TYPES = ["feature", "bugfix", "hotfix", "chore", "release"]
+TICKET_PROMPT = "Read ticket {ticket} and sum up what it asks for. Don't change any code yet."
+# Apple's title style keeps these lowercase unless they're the first or last word.
+MINOR_WORDS = {"a", "an", "the", "and", "but", "or", "nor", "for", "so", "yet", "as", "at", "by", "in", "of", "off",
+               "on", "to", "up", "via", "from", "into", "onto", "over", "with"}
+TICKET_AT_START = re.compile(r"^([A-Z][A-Z0-9_]*-\d+)(?:-(.*))?$", re.I)
+
+
+def branch_types(root=None):
+    """The branch types to offer, the default first: git config walle.branchTypes, then $WALLE_BRANCH_TYPES."""
+    text = git(root, "config", "--get", "walle.branchTypes", timeout=10).stdout if root else ""
+    types = [t.strip("/") for t in re.split(r"[\s,]+", text.strip() or os.environ.get("WALLE_BRANCH_TYPES", ""))]
+    return [t for t in types if t] or list(BRANCH_TYPES)
+
+
+def clean_name(text):
+    """Text as it may go into a folder or branch name: letters, digits, - and _; spaces become -, never two in a row."""
+    text = re.sub(r"[^A-Za-z0-9_-]", "", re.sub(r"\s+", "-", text))
+    return re.sub(r"-{2,}", "-", text).lstrip("-")
+
+
+def branch_rest(text, ticket=None):
+    """The branch name after its type: lowercase, except the ticket it starts with."""
+    text = clean_name(text).lower()
+    if ticket and text.upper().startswith(ticket):
+        text = ticket + text[len(ticket):]
+    return text
 
 
 def parse_spec(spec):
-    """"ABC-123 login screen" or "try new parser" -> folder name, ticket, branch name without prefix, session name."""
-    words = spec.split()
-    if not words:
+    """"ABC-123 login screen" or "try new parser" -> folder name, ticket, branch name after its type."""
+    text = clean_name(spec).strip("-_")
+    if not text:
         return None
-    if TICKET.match(words[0]):
-        ticket, title = words[0].upper(), slug(" ".join(words[1:]))
-        return {"name": ticket, "ticket": ticket, "branch": f"{ticket}-{title}" if title else ticket,
-                "label": " ".join([ticket] + words[1:])}
-    name = slug(spec)
-    if not name:
-        return None
-    return {"name": name, "ticket": None, "branch": name, "label": " ".join(words)}
+    m = TICKET_AT_START.match(text)
+    if m:
+        ticket, title = m.group(1).upper(), (m.group(2) or "").strip("-_")
+        return {"name": ticket, "ticket": ticket, "branch": branch_rest(f"{ticket}-{title}" if title else ticket, ticket)}
+    name = text.lower()[:40].rstrip("-_")
+    return {"name": name, "ticket": None, "branch": name}
+
+
+def title_case(words):
+    """Apple's title-style capitalization; words that aren't all lowercase (API, iOS, 2024) stay as they are."""
+    last = len(words) - 1
+    return [w if not w.islower() or (w in MINOR_WORDS and 0 < i < last) else w[0].upper() + w[1:]
+            for i, w in enumerate(words)]
+
+
+def session_label(branch, ticket=None):
+    """The Claude session's name from its branch: "ABC-123: Fix Crash on Login", "ABC-123" or "Try New Parser"."""
+    last = branch.rsplit("/", 1)[-1]
+    if ticket:
+        last = re.sub(rf"(?<![A-Za-z0-9]){re.escape(ticket)}(?!\d)", "", last, flags=re.I)
+    title = " ".join(title_case([w for w in re.split(r"[-_]+", last) if w]))
+    if ticket:
+        return f"{ticket}: {title}" if title else ticket
+    return title or branch
+
+
+def ticket_prompt(ticket):
+    """Claude's first message in a new ticket worktree; $WALLE_TICKET_PROMPT set to "" turns it off."""
+    text = os.environ.get("WALLE_TICKET_PROMPT", TICKET_PROMPT)
+    return text.replace("{ticket}", ticket) if ticket and text.strip() else None
 
 
 def add_exclude(root, line):
@@ -91,34 +135,55 @@ def add_exclude(root, line):
         path.write_text(text + ("\n" if text and not text.endswith("\n") else "") + line + "\n")
 
 
-def find_branch(root, spec, notes):
-    """`git worktree add` arguments after the folder: an existing branch, origin's, or a new one."""
-    branches = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split()
-    prefix = os.environ.get("WALLE_BRANCH_PREFIX", "feature/")
+def has_origin(root):
+    return "origin" in git(root, "remote", timeout=10).stdout.split()
+
+
+def fetch_origin(root):
+    """True when origin was fetched, False when that failed, None without an origin."""
+    if not has_origin(root):
+        return None
+    return git(root, "fetch", "-q", "--prune", "origin", timeout=60).returncode == 0
+
+
+def base_of(root):
+    """Where a new branch starts: origin's default branch, or HEAD without one."""
+    return git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", timeout=10).stdout.strip() or "HEAD"
+
+
+def checked_out(root):
+    """branch -> folder of every checkout of the repo, the main one included."""
+    out, folder = {}, None
+    for line in git(root, "worktree", "list", "--porcelain", timeout=10).stdout.splitlines():
+        if line.startswith("worktree "):
+            folder = line[9:]
+        elif line.startswith("branch refs/heads/"):
+            out[line[18:]] = folder
+    return out
+
+
+def lookup(root, spec):
+    """Branches that belong to spec, local ones first: [{"name", "remote" (to track, or None), "worktree" (where
+    it's checked out, or None)}]. Origin's are only as fresh as the last fetch."""
     if spec["ticket"]:
         hit = re.compile(rf"(?<![A-Za-z0-9]){re.escape(spec['ticket'])}(?!\d)", re.I)
         match = lambda b: bool(hit.search(b))
     else:
-        match = lambda b: b in (spec["branch"], prefix + spec["branch"])
-    local = [b for b in branches if match(b)]
-    if local:
-        notes.append(f"Branch {local[0]} (it already existed).")
-        return [local[0]]
-    has_origin = "origin" in git(root, "remote").stdout.split()
-    if has_origin:
-        r = git(root, "fetch", "-q", "--prune", "origin", timeout=60)
-        if r.returncode:
-            notes.append("Couldn't fetch origin; the branch starts from what's here.")
-        remote = [b for b in git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin").stdout.split()
-                  if b != "origin/HEAD" and b != "origin" and match(b.split("/", 1)[1])]
-        if remote:
-            name = remote[0].split("/", 1)[1]
-            notes.append(f"Branch {name}, tracking {remote[0]}.")
-            return ["--track", "-b", name, remote[0]]
-    base = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip() if has_origin else ""
-    name = prefix + spec["branch"]
-    notes.append(f"New branch {name} from {base or 'HEAD'}.")
-    return ["--no-track", "-b", name, base or "HEAD"]
+        match = lambda b: b.rsplit("/", 1)[-1] == spec["branch"]
+    local = [b for b in git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads", timeout=10).stdout.split() if match(b)]
+    remote = [b for b in git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin", timeout=10).stdout.split()
+              if b not in ("origin/HEAD", "origin") and match(b.split("/", 1)[1]) and b.split("/", 1)[1] not in local]
+    where = checked_out(root) if local else {}
+    return ([{"name": b, "remote": None, "worktree": where.get(b)} for b in local]
+            + [{"name": b.split("/", 1)[1], "remote": b, "worktree": None} for b in remote])
+
+
+def valid_branch(root, name):
+    return git(root, "check-ref-format", "--branch", name, timeout=10).returncode == 0
+
+
+def branch_of(folder):
+    return git(folder, "branch", "--show-current", timeout=10).stdout.strip()
 
 
 def copy_local_files(root, wt):
@@ -154,25 +219,59 @@ def set_derived_data(root, wt, name):
     return path
 
 
-def create_worktree(root, text):
-    """Make (or reuse) <root>/.worktrees/<name>; returns (folder, session name, notes)."""
-    spec = parse_spec(text)
-    if not spec:
-        raise WalleError("Give a ticket (ABC-123 [title]) or a name.")
+def add_worktree(root, spec, branch, notes, base=None):
+    """git worktree add <root>/.worktrees/<name> with branch: a lookup() entry, or the name of a new branch."""
     wt = Path(root) / ".worktrees" / spec["name"]
-    if wt.is_dir():
-        return str(wt), spec["label"], [f"Reusing .worktrees/{spec['name']}."]
-    notes = []
+    if isinstance(branch, str):
+        name = branch
+        if git(root, "rev-parse", "-q", "--verify", f"refs/heads/{name}").returncode == 0:
+            args = [str(wt), name]
+            notes.append(f"Branch {name} (it already existed).")
+        elif git(root, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{name}").returncode == 0:
+            args = ["--track", "-b", name, str(wt), f"origin/{name}"]
+            notes.append(f"Branch {name}, tracking origin/{name}.")
+        else:
+            base = base or base_of(root)
+            args = ["--no-track", "-b", name, str(wt), base]
+            notes.append(f"New branch {name} from {base}.")
+    elif branch["remote"]:
+        name = branch["name"]
+        args = ["--track", "-b", name, str(wt), branch["remote"]]
+        notes.append(f"Branch {name}, tracking {branch['remote']}.")
+    else:
+        name = branch["name"]
+        args = [str(wt), name]
+        notes.append(f"Branch {name} (it already existed).")
     add_exclude(root, "/.worktrees/")
-    args = find_branch(root, spec, notes)
-    r = git(root, "worktree", "add", *args[:-1], str(wt), args[-1]) if len(args) > 1 else git(root, "worktree", "add", str(wt), args[0])
+    r = git(root, "worktree", "add", *args)
     if r.returncode:
         raise WalleError("git worktree add failed: " + (r.stderr or r.stdout).strip().splitlines()[-1][:200])
     if copy_local_files(root, wt):
         notes.append("Copied the local settings.")
     if is_xcode(wt):
         notes.append(f"DerivedData: {set_derived_data(root, wt, spec['name']).replace(str(HOME), '~')}.")
-    return str(wt), spec["label"], notes
+    return str(wt), session_label(name, spec["ticket"])
+
+
+def create_worktree(root, text, kind=None, branch=None):
+    """Make (or reuse) <root>/.worktrees/<name> without asking: the first branch that belongs to it, else a new
+    <kind>/<name> (kind: the first branch type), or `branch` when given. Returns (folder, session name, notes)."""
+    spec = parse_spec(text)
+    if not spec:
+        raise WalleError("Give a ticket (ABC-123 [title]) or a name.")
+    wt = Path(root) / ".worktrees" / spec["name"]
+    if wt.is_dir():
+        return str(wt), session_label(branch_of(wt) or spec["branch"], spec["ticket"]), [f"Reusing .worktrees/{spec['name']}."]
+    notes = []
+    if branch is None:
+        if fetch_origin(root) is False:
+            notes.append("Couldn't fetch origin; the branch starts from what's here.")
+        found = lookup(root, spec)
+        branch = found[0] if found else f"{kind or branch_types(root)[0]}/{spec['branch']}"
+    elif not valid_branch(root, branch):
+        raise WalleError(f"{branch} isn't a valid branch name.")
+    folder, label = add_worktree(root, spec, branch, notes)
+    return folder, label, notes
 
 
 def branch_merged(root, branch):

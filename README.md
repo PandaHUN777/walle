@@ -68,7 +68,7 @@ walle --help                   # the rest: resume, trash, sessions
 |---|---|
 | `⏎` | open the session on the right; on a project or worktree, a new Claude there |
 | `n` / `s` | new Claude / a shell in that folder |
-| `t` | new worktree in that repo (a ticket or name, then a title), with Claude in it |
+| `t` | new worktree in that repo, with Claude in it (see [Worktrees](#worktrees)) |
 | `x` | close a running session |
 | `⌫` | delete a session (to the Trash); on a worktree, remove it |
 | `space` / `e` | mark a session / mark the empty ones; `⌫` then deletes them |
@@ -107,14 +107,22 @@ The status bar shows the CPU (100% is one core, as in Activity Monitor) and memo
 
 ## Worktrees
 
-`walle new ABC-123 login page`, run inside a repo:
+`t` in the list opens a form in the middle of the workspace (over the list itself before tmux 3.3):
+
+1. **Ticket or name**, like `ABC-123`, `ABC-123 login page` or `try parser`. Below it you see the folder (`.worktrees/ABC-123`), the branch it would use, and the base a new branch starts from: `origin`'s default branch, like `origin/main`. walle fetches `origin` meanwhile.
+2. ⏎ first checks the folder: if `.worktrees/ABC-123` already exists, ⏎ again opens a new Claude there. Otherwise walle looks for branches, locally and on `origin`: for a ticket, any with `ABC-123` in its name; for a name, `try-parser` under any type, like `chore/try-parser`. A single one is used right away. With several, or one checked out in another worktree, you pick one (that worktree opens instead) or a new branch.
+3. For a new branch: its **type** (`feature`, `bugfix`, `hotfix`, `chore`, `release`; ← → or the first letter), then its **name**, filled in as `bugfix/ABC-123-` for you to finish.
+4. The worktree is made, and Claude starts on the right, named after the branch: `ABC-123: Fix Crash on Login`, or `Try Parser` for a name. For a ticket, its first message asks it to read the ticket (`WALLE_TICKET_PROMPT`). A problem shows in red in the form: fix it and press ⏎ again, or Esc to go back.
+
+Both fields take only letters, digits, `-` and `_`; a space becomes `-`.
+
+Under the hood it:
 
 - creates `<repo>/.worktrees/ABC-123`, which git ignores through `.git/info/exclude`;
-- uses a local branch with `ABC-123` in its name, otherwise a matching one on `origin`, otherwise a new `feature/ABC-123-login-page` from `origin/HEAD`;
-- copies `.claude/settings.local.json` and whatever `.worktreeinclude` lists;
-- starts `claude -n "ABC-123 login page"` there.
+- checks out the branch it found (tracking `origin`'s when only `origin` has it), or creates the new one from the base;
+- copies `.claude/settings.local.json` and whatever `.worktreeinclude` lists.
 
-A plain name works too (`walle new try parser`), and running it again reuses the worktree.
+`walle new ABC-123 login page`, run inside a repo, does the same without asking: the first branch it finds, otherwise a new one of the first type. `--type bugfix` picks another type and `--branch NAME` names the branch. Running it again reuses the worktree.
 
 `walle clean ABC-123`, or `⌫` on the worktree in the list, shows what it will remove and asks first: the folder, the Xcode DerivedData built from it, its Claude sessions (to the Trash), and its branch, but only if it's merged or gone from `origin`. It refuses while a session runs there or anything is uncommitted.
 
@@ -124,7 +132,8 @@ A plain name works too (`walle new try parser`), and running it again reuses the
 
 | Variable | Default |
 |---|---|
-| `WALLE_BRANCH_PREFIX` | `feature/` |
+| `WALLE_BRANCH_TYPES` | `feature bugfix hotfix chore release`, the first is the default; `git config walle.branchTypes "feat fix"` sets them for one repo (replaces `WALLE_BRANCH_PREFIX`) |
+| `WALLE_TICKET_PROMPT` | Claude's first message in a new ticket worktree, `{ticket}` for the ticket; empty for none |
 | `WALLE_START` | the folder a new workspace starts in; the current one |
 | `WALLE_WIDTH` | the list's width, `20%` or a number of columns; it's kept when the terminal resizes |
 | `WALLE_DERIVED_DATA_ROOT` | Xcode's DerivedData location |
