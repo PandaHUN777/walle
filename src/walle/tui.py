@@ -22,6 +22,7 @@ from .workspace import (
 # Seconds between reloads of the sessions and each folder's git state; a reload takes ~0.25 s of CPU, mostly
 # `claude agents`. The marks don't wait for it: the panes' hook states are read several times a second.
 REFRESH = 5
+MESSAGE_FOR = 10  # s a message stays in tmux, where keys often go to Claude rather than the list
 MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
 
 
@@ -118,6 +119,13 @@ def make_palette(curses):
         "costly": (173, curses.COLOR_RED, curses.A_BOLD),
         "alert": (196, curses.COLOR_RED, curses.A_BOLD),
         "badge": (231, curses.COLOR_WHITE, curses.A_BOLD, 196, curses.COLOR_RED),
+        # Claude Code's own colours, as near as 256 colours get: its orange, the lavender of its selected
+        # menu items, its green and its error red.
+        "claude": (173, curses.COLOR_RED, 0),
+        "suggestion": (147, curses.COLOR_BLUE, 0),
+        "picked": (147, curses.COLOR_BLUE, curses.A_BOLD),
+        "success": (71, curses.COLOR_GREEN, 0),
+        "error": (204, curses.COLOR_RED, 0),
     }
     out = {}
     for n, (name, (fg, fg8, attr, *bg)) in enumerate(spec.items(), start=1):
@@ -415,6 +423,8 @@ def tui():
                 extra = [(f"{wts} worktree{'s' if wts != 1 else ''}", C["muted"], False)] if wts else []
             details += flow(folder_line(cur), 3) + flow(branch + changes, 2) + spread(lead, extra)
         import textwrap
+        if view["msg"] != view.get("msg_shown"):
+            view["msg_shown"], view["msg_at"] = view["msg"], time.time()
         notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4]
         # Body: a project row, its sessions, then each worktree row with its sessions indented
         twins = {}
@@ -589,6 +599,8 @@ def tui():
                     view["scanned"] = time.time()
                     if scan() or time.time() >= view.get("due", 0):
                         load()
+                if tmux_mode and view["msg"] and time.time() - view.get("msg_at", 0) >= MESSAGE_FOR:
+                    view["msg"] = ""
                 return
             view["msg"] = ""
             h, _ = stdscr.getmaxyx()

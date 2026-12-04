@@ -7,7 +7,7 @@ from conftest import commit, git
 from walle import worktrees
 from walle.common import WalleError
 from walle.worktrees import (
-    branch_types, clean_name, cleanup_plan, create_worktree, do_cleanup, lookup, parse_spec, session_label,
+    branch_types, clean_branch, clean_name, cleanup_plan, create_worktree, do_cleanup, lookup, parse_spec, session_label,
     ticket_prompt, title_case
 )
 
@@ -119,6 +119,13 @@ def test_needs_a_ticket_or_name(repo):
 def test_clean_name_keeps_letters_digits_dashes_and_underscores():
     assert clean_name("ABC-123 login  page") == "ABC-123-login-page"
     assert clean_name(" -fix/the: crash!-- now_ok") == "fixthe-crash-now_ok"
+
+
+def test_clean_branch_allows_one_slash_between_parts_and_keeps_the_ticket_upper_case():
+    assert clean_branch("Spike/abc-123 Try It", "ABC-123") == "spike/ABC-123-try-it"
+    assert clean_branch("me//fix--it:now", None) == "me/fix-itnow"
+    assert clean_branch("/ABC-9-x", "ABC-9") == "/ABC-9-x"
+    assert clean_branch("feature/abc-1234-x", "ABC-123") == "feature/abc-1234-x"
 
 
 def test_parse_spec_splits_the_ticket_from_its_title():

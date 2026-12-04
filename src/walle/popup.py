@@ -13,7 +13,7 @@ from .sessions import SPINNER
 from .tui import SafeScreen, make_palette
 from .workspace import tmux_open
 from .worktrees import (
-    add_worktree, base_of, branch_of, branch_rest, branch_types, clean_name, fetch_origin, has_origin, lookup,
+    add_worktree, base_of, branch_of, branch_types, clean_branch, clean_name, fetch_origin, has_origin, lookup,
     TICKET_AT_START, parse_spec, session_label, ticket_prompt, valid_branch
 )
 
@@ -22,11 +22,11 @@ WIDTH, HEIGHT = 76, 18
 NEW = {"name": None}  # the "new branch" entry of the pick list
 
 HINTS = {
-    "name": "⏎ next   esc cancel",
-    "exists": "⏎ open Claude there   esc back",
-    "pick": "↑ ↓ pick   ⏎ use it   esc back",
-    "type": "← → or first letter   ⏎ next   esc back",
-    "branch": "⏎ create   esc back",
+    "name": [("⏎", "next"), ("esc", "cancel")],
+    "exists": [("⏎", "open Claude there"), ("esc", "back")],
+    "pick": [("↑ ↓", "pick"), ("⏎", "use it"), ("esc", "back")],
+    "type": [("← →", "or first letter"), ("⏎", "next"), ("esc", "back")],
+    "branch": [("⏎", "create"), ("home", "change the type"), ("esc", "back")],
 }
 
 
@@ -80,9 +80,9 @@ class Form:
         self.scr, self.root, self.C, self.framed = SafeScreen(scr), root, palette, framed
         self.types = branch_types(root)
         self.name = Field(ticket_upper)
-        self.rest = Field(lambda t: branch_rest(t, self.spec and self.spec["ticket"]))
+        self.branch = Field(lambda t: clean_branch(t, self.spec and self.spec["ticket"]))
         self.stage, self.spec, self.found, self.pick, self.type_i = "name", None, [], 0, 0
-        self.error, self.busy, self.result, self.on = "", None, None, None
+        self.error, self.busy, self.result, self.on, self.tail = "", None, None, None, ""
         self.base = base_of(root)
         self.fetch = "running" if has_origin(root) else None
         self.seen_fetch = self.fetch
@@ -124,13 +124,20 @@ class Form:
             self.stage, self.pick = "pick", 0
 
     def to_type(self):
-        self.rest.set(self.spec["branch"] + ("-" if self.spec["branch"] == self.spec["ticket"] else ""))
-        self.stage = "type" if len(self.types) > 1 else "branch"
+        self.tail = self.spec["branch"] + ("-" if self.spec["branch"] == self.spec["ticket"] else "")
+        if len(self.types) > 1:
+            self.stage = "type"
+        else:
+            self.to_branch()
+
+    def to_branch(self):
+        """The whole name goes in the field, so its type can be changed there too."""
+        self.branch.set(f"{self.types[self.type_i]}/{self.tail}")
+        self.stage = "branch"
 
     def submit_branch(self):
-        rest = self.rest.text.strip("-_")
-        name = f"{self.types[self.type_i]}/{rest}"
-        if not rest:
+        name = self.branch.text.strip("-_/")
+        if not name.rsplit("/", 1)[-1].strip("-_"):
             self.error = "Type the rest of the branch name."
         elif not valid_branch(self.root, name):
             self.error = f"{name} isn't a valid branch name."
@@ -177,6 +184,8 @@ class Form:
         if ch == "\x1b":
             if self.stage == "name":
                 return "quit"
+            if self.stage == "branch":
+                self.tail = self.branch.text.split("/", 1)[-1]
             self.stage = "type" if self.stage == "branch" and len(self.types) > 1 else "name"
         elif self.stage == "name":
             if ch in ("\n", "\r", curses.KEY_ENTER):
@@ -206,16 +215,17 @@ class Form:
             elif ch in (curses.KEY_RIGHT, curses.KEY_DOWN, "\t"):
                 self.type_i = (self.type_i + 1) % len(self.types)
             elif ch in ("\n", "\r", curses.KEY_ENTER):
-                self.stage = "branch"
+                self.to_branch()
             elif isinstance(ch, str):
                 hit = next((i for i, t in enumerate(self.types) if t[:1] == ch.lower()), None)
                 if hit is not None:
-                    self.type_i, self.stage = hit, "branch"
+                    self.type_i = hit
+                    self.to_branch()
         elif self.stage == "branch":
             if ch in ("\n", "\r", curses.KEY_ENTER):
                 self.submit_branch()
             else:
-                self.rest.key(ch)
+                self.branch.key(ch)
 
     # ---------- drawing ----------
 
@@ -226,20 +236,20 @@ class Form:
             return []
         if self.stage == "pick":
             b = (self.found + [NEW])[self.pick]
-            return [("new branch, its type and name next", C["muted"])] if b is NEW else [(b["name"], C["branch"])]
+            return [("new branch, its type and name next", C["muted"])] if b is NEW else [(b["name"], C["suggestion"])]
         if self.stage in ("type", "branch"):
-            rest = self.rest.text if self.stage == "branch" else spec["branch"]
-            return [(f"{self.types[self.type_i]}/{rest}", C["branch"]), ("  new", C["tag"])]
+            name = self.branch.text if self.stage == "branch" else f"{self.types[self.type_i]}/{self.tail}"
+            return [(name, C["suggestion"]), ("  new", C["success"])]
         if self.stage == "exists":
-            return [(self.on, C["branch"])]
+            return [(self.on, C["suggestion"])]
         checking = [("  checking origin…", C["muted"])] if self.fetch == "running" else []
         if not self.found:
-            return [(f"{self.types[0]}/{spec['branch']}", C["branch"]), ("  new", C["tag"])] + checking
+            return [(f"{self.types[0]}/{spec['branch']}", C["suggestion"]), ("  new", C["success"])] + checking
         if len(self.found) > 1:
             return [(f"{len(self.found)} branches have it, ⏎ to pick", C["text"])]
         b = self.found[0]
         where = f"  checked out in {Path(b['worktree']).name}" if b["worktree"] else "  on origin" if b["remote"] else "  exists"
-        return [(b["name"], C["branch"]), (where, C["tag"])] + checking
+        return [(b["name"], C["suggestion"]), (where, C["muted"])] + checking
 
     def draw(self):
         scr, C = self.scr, self.C
@@ -249,11 +259,11 @@ class Form:
             top, left = (H - h) // 2, (W - w) // 2
             for y in range(top, top + h):
                 scr.addnstr(y, left, " " * w, w)
-            scr.addnstr(top, left, "╭" + "─" * (w - 2) + "╮", w, C["rule"])
+            scr.addnstr(top, left, "╭" + "─" * (w - 2) + "╮", w, C["claude"])
             for y in range(top + 1, top + h - 1):
-                scr.addnstr(y, left, "│", 1, C["rule"])
-                scr.addnstr(y, left + w - 1, "│", 1, C["rule"])
-            scr.addnstr(top + h - 1, left, "╰" + "─" * (w - 2) + "╯", w, C["rule"])
+                scr.addnstr(y, left, "│", 1, C["claude"])
+                scr.addnstr(y, left + w - 1, "│", 1, C["claude"])
+            scr.addnstr(top + h - 1, left, "╰" + "─" * (w - 2) + "╯", w, C["claude"])
             title = f" New worktree · {Path(self.root).name} "
             scr.addnstr(top, left + 2, title, w - 4, C["title"])
             y0, x0, h, w = top + 1, left + 2, h - 2, w - 4
@@ -274,12 +284,12 @@ class Form:
 
         def field(y, label, f, active, lead=""):
             nonlocal cursor
-            put(y - 1, 0, label, C["text"] if active else C["muted"])
+            put(y - 1, 0, label, C["project"] if active else C["muted"])
             x = put(y, 0, "❯ ", C["accent"] if active else C["muted"])
             x = put(y, x, lead, C["muted"])
             room = max(1, w - x - 1)
             shift = max(0, f.pos - room + 1) if active else max(0, len(f.text) - room)
-            put(y, x, f.text[shift:shift + room], C["chosen"] if active else C["soft"])
+            put(y, x, f.text[shift:shift + room], C["chosen"] if active else C["text"])
             if active:
                 cursor = (y, x + f.pos - shift)
 
@@ -287,48 +297,49 @@ class Form:
         if self.spec:
             exists = self.folder().is_dir()
             parts(3, 0, [("folder  ", C["muted"]), (f".worktrees/{self.spec['name']}", C["text"])]
-                  + ([("  exists", C["tag"])] if exists else []))
+                  + ([("  exists", C["suggestion"])] if exists else []))
             parts(4, 0, [("branch  ", C["muted"])] + self.branch_line())
             fetch = {"running": "  fetching origin…", False: "  couldn't fetch origin"}.get(self.fetch, "")
-            parts(5, 0, [("base    ", C["muted"]), (self.base, C["text"]), (fetch, C["muted"] if self.fetch else C["note"])])
+            parts(5, 0, [("base    ", C["muted"]), (self.base, C["text"]), (fetch, C["muted"] if self.fetch else C["error"])])
         else:
             put(3, 0, "A ticket like ABC-123 (a title after it is optional),", C["muted"])
             put(4, 0, "or a name like try-new-parser.", C["muted"])
         body = 7
         if self.stage == "exists":
-            put(body, 0, f"{self.spec['name']} already exists.", C["text"])
+            put(body, 0, f"{self.spec['name']} already exists.", C["project"])
         elif self.stage == "pick":
-            put(body, 0, f"Branches for {self.spec['ticket'] or self.spec['name']}", C["text"])
+            put(body, 0, f"Branches for {self.spec['ticket'] or self.spec['name']}", C["project"])
             choices = self.found + [NEW]
             room = max(1, h - body - 4)
             start = max(0, min(self.pick - room + 1, len(choices) - room))
             for n, b in enumerate(choices[start:start + room]):
                 at, picked = start + n, start + n == self.pick
-                x = put(body + 1 + n, 0, "❯ " if picked else "  ", C["accent"])
+                x = put(body + 1 + n, 0, "❯ " if picked else "  ", C["suggestion"])
                 if b is NEW:
-                    put(body + 1 + n, x, "New branch…", C["chosen"] if picked else C["soft"])
+                    put(body + 1 + n, x, "New branch…", C["picked"] if picked else C["text"])
                     continue
-                x = put(body + 1 + n, x, b["name"], C["chosen"] if picked else C["soft"])
+                x = put(body + 1 + n, x, b["name"], C["picked"] if picked else C["text"])
                 note = (f"  open in {Path(b['worktree']).name}" if b["worktree"] else "  on origin" if b["remote"] else "")
                 put(body + 1 + n, x, note, C["muted"])
         elif self.stage == "type":
-            put(body, 0, "Branch type", C["text"])
-            x = 2
+            put(body, 0, "Branch type", C["project"])
+            x = 0
             for i, t in enumerate(self.types):
-                attr = (C["accent"] | curses.A_REVERSE) if i == self.type_i else C["soft"]
-                x = put(body + 1, x, f" {t} ", attr) + 1
+                picked = i == self.type_i
+                x = put(body + 1, x, "❯ " if picked else "  ", C["suggestion"])
+                x = put(body + 1, x, t, C["picked"] if picked else C["text"]) + 2
         elif self.stage == "branch":
-            field(body + 1, "Branch name", self.rest, True, f"{self.types[self.type_i]}/")
+            field(body + 1, "Branch name", self.branch, True)
         if self.busy:
             spin = SPINNER[int(time.time() * 8) % len(SPINNER)]
-            parts(h - 2, 0, [(spin + " ", C["accent"]), (self.busy["text"], C["text"])])
-            hint = "esc stop waiting" if self.busy.get("cancel") else ""
+            parts(h - 2, 0, [(spin + " ", C["claude"]), (self.busy["text"], C["claude"])])
+            hint = [("esc", "stop waiting")] if self.busy.get("cancel") else []
             cursor = None
         else:
             if self.error:
-                put(h - 2, 0, self.error, C["alert"])
+                put(h - 2, 0, self.error, C["error"])
             hint = HINTS[self.stage]
-        put(h - 1, 0, hint, C["muted"])
+        parts(h - 1, 0, [piece for key, what in hint for piece in ((key, C["soft"]), (f" {what}   ", C["muted"]))])
         if cursor:
             curses.curs_set(1)
             scr.move(y0 + cursor[0], x0 + min(cursor[1], w - 1))

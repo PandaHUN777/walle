@@ -111,10 +111,10 @@ The status bar shows the CPU (100% is one core, as in Activity Monitor) and memo
 
 1. **Ticket or name**, like `ABC-123`, `ABC-123 login page` or `try parser`. Below it you see the folder (`.worktrees/ABC-123`), the branch it would use, and the base a new branch starts from: `origin`'s default branch, like `origin/main`. walle fetches `origin` meanwhile.
 2. ⏎ first checks the folder: if `.worktrees/ABC-123` already exists, ⏎ again opens a new Claude there. Otherwise walle looks for branches, locally and on `origin`: for a ticket, any with `ABC-123` in its name; for a name, `try-parser` under any type, like `chore/try-parser`. A single one is used right away. With several, or one checked out in another worktree, you pick one (that worktree opens instead) or a new branch.
-3. For a new branch: its **type** (`feature`, `bugfix`, `hotfix`, `chore`, `release`; ← → or the first letter), then its **name**, filled in as `bugfix/ABC-123-` for you to finish.
+3. For a new branch: its **type** (`feature`, `bugfix`, `hotfix`, `chore`, `release`; ← → or the first letter), then its **name**, filled in as `bugfix/ABC-123-` for you to finish. All of it can be changed there, the type too: Home, then `spike/` or `me/` for a one-off.
 4. The worktree is made, and Claude starts on the right, named after the branch: `ABC-123: Fix Crash on Login`, or `Try Parser` for a name. For a ticket, its first message asks it to read the ticket (`WALLE_TICKET_PROMPT`). A problem shows in red in the form: fix it and press ⏎ again, or Esc to go back.
 
-Both fields take only letters, digits, `-` and `_`; a space becomes `-`.
+Both fields take only letters, digits, `-` and `_` (the branch name `/` too); a space becomes `-`.
 
 Under the hood it:
 

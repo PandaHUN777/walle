@@ -19,6 +19,7 @@ SIDEBAR_MIN = 36
 TMUX_SESSION = "walle"
 TMUX_SOCKET = "walle"
 TMUX_CONF = Path(__file__).resolve().parent / "data" / "tmux.conf"
+CLAUDE_ORANGE = "#d97757"
 
 
 PANE = '-t "$TMUX_PANE"'
@@ -295,7 +296,8 @@ def open_popup(root, result):
     width, height = (int(size[0]), int(size[1])) if len(size) == 2 else (80, 24)
     command = shlex.join([walle_bin(), "_worktree", root, "--pane", me, "--result", result])
     return subprocess.Popen(
-        tmux_argv("display-popup", "-t", me, "-E", "-b", "rounded", "-d", root, "-T", f" New worktree · {Path(root).name} ",
+        tmux_argv("display-popup", "-t", me, "-E", "-b", "rounded", "-S", f"fg={CLAUDE_ORANGE}", "-d", root,
+                  "-T", f"#[fg={CLAUDE_ORANGE},bold] New worktree #[nobold,fg=default]· {Path(root).name} ",
                   "-w", str(min(76, width - 2)), "-h", str(min(18, height - 2)), command),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=tmux_env())
 

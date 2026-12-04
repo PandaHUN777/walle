@@ -88,6 +88,15 @@ def branch_rest(text, ticket=None):
     return text
 
 
+def clean_branch(text, ticket=None):
+    """A whole branch name as typed: what clean_name allows plus / between parts; lowercase except the ticket."""
+    text = re.sub(r"[^A-Za-z0-9_/-]", "", re.sub(r"\s+", "-", text))
+    text = re.sub(r"-{2,}", "-", re.sub(r"/{2,}", "/", text)).lower()
+    if ticket:
+        text = re.sub(rf"(?<![a-z0-9]){re.escape(ticket.lower())}(?!\d)", ticket, text)
+    return text
+
+
 def parse_spec(spec):
     """"ABC-123 login screen" or "try new parser" -> folder name, ticket, branch name after its type."""
     text = clean_name(spec).strip("-_")
