@@ -1,16 +1,14 @@
-"""Claude Code and Cursor CLI sessions: finding, state, listing, resuming and trashing them."""
+"""Claude Code sessions: finding, state, listing, resuming and trashing them."""
 
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from .common import (
-    CLAUDE, CURRENT, CURSOR, HOME, age, clean_prompt, dir_size, iso_ms, sh_quote, size, text_of, where_of
+    CLAUDE, CURRENT, HOME, age, clean_prompt, dir_size, iso_ms, sh_quote, size, text_of, where_of
 )
 
 
@@ -155,7 +153,7 @@ def claude_sessions():
             project = slug.rsplit("-Projects-", 1)[-1] if "-Projects-" in slug else slug.strip("-").rsplit("-", 1)[-1]
         status, pid, kind, waiting_for = live.get(sid, (None, None, None, None))
         sessions.append({
-            "agent": "claude", "id": sid, "ref": f"claude:{sid}",
+            "id": sid, "ref": f"claude:{sid}",
             "title": info.get("custom") or info["name"] or info["aiTitle"] or info["firstPrompt"] or "(no prompt)",
             "firstPrompt": info["firstPrompt"], "cwd": info["cwd"], "project": project,
             "worktree": worktree, "root": root, "worktreePath": wt_path, "branch": info["branch"],
@@ -199,91 +197,10 @@ def session_state(s, hook=None, since=0, checked=0):
     return {"working": "working", "tool": "working", "idle": "idle"}.get(turn)
 
 
-# ---------- Cursor ----------
-
-def cursor_processes():
-    """List of (pid, args, cwd) for running Cursor agent CLI processes."""
-    try:
-        out = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True).stdout
-    except OSError:
-        return []
-    procs = []
-    for line in out.splitlines():
-        pid, _, args = line.strip().partition(" ")
-        if "worker-server" in args:
-            continue
-        if "cursor-agent" in args or re.search(r"/\.local/(share/cursor-agent|bin/agent)\b", args):
-            cwd = None
-            try:
-                lsof = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True, text=True).stdout
-                cwd = next((l[1:] for l in lsof.splitlines() if l.startswith("n")), None)
-            except OSError:
-                pass
-            procs.append((pid, args, cwd))
-    return procs
-
-
-def cursor_name(store):
-    try:
-        con = sqlite3.connect(f"file:{store}?mode=ro&immutable=1", uri=True)
-        for (value,) in con.execute("select value from meta"):
-            raw = bytes.fromhex(value) if isinstance(value, str) else value
-            name = json.loads(raw).get("name")
-            if name and name != "New Agent":
-                return name
-    except (sqlite3.Error, ValueError, OSError):
-        pass
-    return None
-
-
-def cursor_sessions():
-    procs = cursor_processes()
-    sessions = []
-    for meta_path in (CURSOR / "chats").glob("*/*/meta.json"):
-        chat = meta_path.parent
-        cid = chat.name
-        try:
-            meta = json.loads(meta_path.read_text())
-        except (OSError, ValueError):
-            meta = {}
-        transcripts = [p for p in (CURSOR / "projects").glob(f"*/agent-transcripts/{cid}") if p.is_dir()]
-        first, count = None, 0
-        for t in transcripts:
-            for f in t.glob("*.jsonl"):
-                for raw in open(f, "rb"):
-                    try:
-                        o = json.loads(raw)
-                    except ValueError:
-                        continue
-                    count += 1
-                    if o.get("role") == "user" and not first:
-                        first = clean_prompt(text_of((o.get("message") or {}).get("content")))[:300] or None
-        cwd = meta.get("cwd")
-        updated = meta.get("updatedAtMs") or int(meta_path.stat().st_mtime * 1000)
-        is_live = any(cid in args or (cwd and pcwd == cwd and time.time() * 1000 - updated < 600_000)
-                      for _, args, pcwd in procs)
-        project, worktree, root, wt_path = where_of(cwd)
-        sessions.append({
-            "agent": "cursor", "id": cid, "ref": f"cursor:{cid}",
-            "title": cursor_name(chat / "store.db") or first or "(no prompt)",
-            "firstPrompt": first, "cwd": cwd, "project": project, "worktree": worktree,
-            "root": root, "worktreePath": wt_path, "branch": None,
-            "startedAt": meta.get("createdAtMs") or updated,
-            "lastActivity": updated, "sizeBytes": dir_size(chat) + sum(dir_size(t) for t in transcripts),
-            "messageCount": count, "costUSD": None, "status": "running" if is_live else None, "pid": None, "kind": None,
-            "isLive": is_live, "isCurrent": False, "paths": [str(chat)] + [str(t) for t in transcripts],
-        })
-    return sessions
-
-
 # ---------- commands ----------
 
-def all_sessions(agent=None, project=None):
-    sessions = []
-    if agent in (None, "claude"):
-        sessions += claude_sessions()
-    if agent in (None, "cursor"):
-        sessions += cursor_sessions()
+def all_sessions(project=None):
+    sessions = claude_sessions()
     if project:
         p = project.lower()
         sessions = [s for s in sessions if p in (s["project"] or "").lower() or p in (s["cwd"] or "").lower()]
@@ -291,18 +208,15 @@ def all_sessions(agent=None, project=None):
 
 
 def find(sessions, ref):
-    agent, _, sid = ref.rpartition(":")
-    hits = [s for s in sessions if s["id"].startswith(sid) and (not agent or s["agent"] == agent)]
+    sid = ref.removeprefix("claude:")
+    hits = [s for s in sessions if s["id"].startswith(sid)]
     if len(hits) != 1:
         raise SystemExit(f"walle: {'no' if not hits else 'more than one'} session matches {ref!r}")
     return hits[0]
 
 
 def resume_command(s):
-    if s["agent"] == "claude":
-        cmd = f"claude --resume {s['id']}"
-    else:
-        cmd = f"cursor-agent --resume {s['id']}"
+    cmd = f"claude --resume {s['id']}"
     cwd = s["cwd"] if s["cwd"] and os.path.isdir(s["cwd"]) else None
     return (f"cd {sh_quote(cwd)} && {cmd}" if cwd else cmd), cwd
 
@@ -345,7 +259,7 @@ def move_to_trash(todo):
     for s in todo:
         if s["isLive"] or s["isCurrent"]:
             continue
-        if s["agent"] == "claude" and s["status"]:
+        if s["status"]:
             # A finished background session: let Claude Code drop it from its list and remove its worktree safely.
             r = subprocess.run(["claude", "rm", s["id"]], capture_output=True, text=True)
             if r.returncode != 0:
@@ -429,4 +343,4 @@ def table(sessions, empty_worktrees=True):
             mark = {"working": "✻", "permission": "!", "asking": "!"}.get(session_state(r), "●" if r["isLive"] else " ")
             cost = f" ${r['costUSD']:.2f}" if r.get("costUSD") else ""
             pad = "  " * r["depth"]
-            print(f"  {pad}{mark} {r['agent']:<6} {age(r['lastActivity']):>4} {size(r['sizeBytes']):>5}{cost}  {r['title'][:70]}")
+            print(f"  {pad}{mark} {age(r['lastActivity']):>4} {size(r['sizeBytes']):>5}{cost}  {r['title'][:70]}")

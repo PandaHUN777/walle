@@ -20,7 +20,6 @@
 .Nm
 .Cm list
 .Op Fl -json
-.Op Fl -agent Cm claude | cursor
 .Op Fl -project Ar text
 .Nm
 .Cm resume
@@ -35,7 +34,6 @@
 .Op Fl -empty
 .Op Fl -older-than Ar age
 .Op Fl -project Ar text
-.Op Fl -agent Ar agent
 .Op Fl -yes
 .Nm
 .Cm sessions | sidebar | stop | help
@@ -88,8 +86,7 @@ Nothing means no changes.
 The folder shows too where the list doesn't say it: on a project or worktree,
 for a session in a subfolder, or when the folder is gone.
 .Pp
-Cursor CLI sessions and Claude's background sessions are listed too; a
-background one opens with
+Claude's background sessions are listed too; a background one opens with
 .Ql claude attach .
 Deleted sessions go to the macOS Trash, so Finder can bring them back.
 .Sh COMMANDS
@@ -157,8 +154,7 @@ Show this manual.
 An
 .Ar id
 is
-.Ql claude: Ns Ar uuid ,
-.Ql cursor: Ns Ar uuid ,
+.Ql claude: Ns Ar uuid
 or a unique prefix of the uuid.
 .Sh KEYS
 .Ss \&In the list
@@ -191,8 +187,6 @@ search: the list filters as you type at the top;
 keeps the search on a row below the title and
 .Sq esc
 clears it
-.It tab
-show all, Claude or Cursor sessions
 .It w
 open in a Terminal window
 .It r

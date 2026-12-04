@@ -1,11 +1,11 @@
-"""Run Claude Code in tmux and git worktrees; list, resume and trash Claude Code and Cursor CLI sessions.
+"""Run Claude Code in tmux and git worktrees; list, resume and trash its sessions.
 
   walle                      open (or reattach) the workspace: the sessions list on the left, Claude on the right
   walle sessions             the sessions list on its own, in this terminal
-  walle list [--json] [--agent claude|cursor] [--project TEXT]
+  walle list [--json] [--project TEXT]
   walle resume ID [--print]
   walle trash ID... [--yes]
-  walle prune [--empty] [--older-than 30d] [--project TEXT] [--agent A] [--yes]
+  walle prune [--empty] [--older-than 30d] [--project TEXT] [--yes]
   walle new [TICKET|name [title...]] [--type TYPE] [--branch NAME] [--no-start]
                              Claude in a worktree <repo>/.worktrees/<name> of the repo you're in
                              (created if needed); without a name or outside git, Claude right here
@@ -16,7 +16,7 @@
   walle stop [--yes]         stop the workspace and every Claude and shell in it; the sessions stay resumable
   walle help                 the manual
 
-ID is `claude:<uuid>`, `cursor:<uuid>`, or a unique prefix of the uuid.
+ID is `claude:<uuid>` or a unique prefix of the uuid.
 Trashed sessions go to the macOS Trash, so they can be restored from Finder.
 
 Keys, worktrees and settings: walle help.
@@ -52,10 +52,10 @@ def interactive():
     if s["cwd"] and not cwd:
         print(f"note: {s['cwd']} no longer exists; starting from your home folder", file=sys.stderr)
     os.chdir(cwd or HOME)
-    if s["agent"] == "claude" and s.get("kind") == "background" and s["isLive"]:
+    if s.get("kind") == "background" and s["isLive"]:
         argv = ["claude", "attach", s["id"]]
     else:
-        argv = ["claude", "--resume", s["id"]] if s["agent"] == "claude" else ["cursor-agent", "--resume", s["id"]]
+        argv = ["claude", "--resume", s["id"]]
     print(f"$ cd {cwd or HOME} && {shlex.join(argv)}")
     os.execvp(argv[0], with_hooks(argv))
 
@@ -135,7 +135,6 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--agent", choices=["claude", "cursor"])
     p.add_argument("--project")
     p = sub.add_parser("resume")
     p.add_argument("id")
@@ -147,7 +146,6 @@ def main():
     p.add_argument("--empty", action="store_true", help="sessions without a single prompt")
     p.add_argument("--older-than")
     p.add_argument("--project")
-    p.add_argument("--agent", choices=["claude", "cursor"])
     p.add_argument("--yes", action="store_true", help="trash them; without it, only print")
     p = sub.add_parser("new", help="Claude in a worktree <repo>/.worktrees/<name> of this repo (plain Claude without a name)")
     p.add_argument("words", nargs="*", metavar="TICKET|name [title]")
@@ -183,7 +181,7 @@ def main():
         return cmd_stop(a.yes)
 
     if a.cmd == "list":
-        sessions = all_sessions(a.agent, a.project)
+        sessions = all_sessions(a.project)
         if a.json:
             json.dump(sessions, sys.stdout)
             print()
@@ -198,7 +196,7 @@ def main():
         if not (a.empty or a.older_than):
             raise SystemExit("walle: prune needs --empty and/or --older-than")
         cutoff = time.time() * 1000 - parse_duration(a.older_than) * 1000 if a.older_than else None
-        picked = [s for s in all_sessions(a.agent, a.project)
+        picked = [s for s in all_sessions(a.project)
                   if (not a.empty or s["messageCount"] == 0) and (cutoff is None or s["lastActivity"] < cutoff)]
         if not a.yes:
             table(picked, empty_worktrees=False)

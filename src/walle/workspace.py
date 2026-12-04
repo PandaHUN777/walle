@@ -225,7 +225,7 @@ def close_session(s):
             else:
                 tmux("kill-pane", "-t", pane)
             return f"Closed “{s['title'][:40]}”."
-    if s["agent"] == "claude" and s.get("kind") == "background":
+    if s.get("kind") == "background":
         r = subprocess.run(["claude", "stop", s["id"]], capture_output=True, text=True)
         return f"Stopped “{s['title'][:40]}”." if r.returncode == 0 else f"claude stop failed: {(r.stderr or r.stdout).strip()[:120]}"
     if s.get("pid"):
@@ -256,13 +256,11 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None, prompt=None):
     if existing is None:
         if new:
             argv, name = (["claude", "-n", label], label) if label else (["claude"], f"new: {s['project']}")
-        elif s["agent"] == "claude" and s.get("kind") == "background" and s["isLive"]:
+        elif s.get("kind") == "background" and s["isLive"]:
             # Already running in Claude's background service: connect to it instead of starting a copy.
             argv, name = ["claude", "attach", s["id"]], s["title"]
-        elif s["agent"] == "claude":
-            argv, name = ["claude", "--resume", s["id"]], s["title"]
         else:
-            argv, name = ["cursor-agent", "--resume", s["id"]], s["title"]
+            argv, name = ["claude", "--resume", s["id"]], s["title"]
         argv = with_hooks(argv) + ([prompt] if new and prompt else [])
         r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(argv))
         existing = r.stdout.strip()

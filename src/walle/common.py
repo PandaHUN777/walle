@@ -8,12 +8,10 @@ from pathlib import Path
 
 HOME = Path.home()
 CLAUDE = HOME / ".claude"
-CURSOR = HOME / ".cursor"
 CURRENT = os.environ.get("CLAUDE_CODE_SESSION_ID")
 WORKTREE_PATTERNS = [
     re.compile(r"^(?P<root>.+?)/\.claude/worktrees/(?P<wt>[^/]+)"),
     re.compile(r"^(?P<root>.+?)/\.worktrees/(?P<wt>[^/]+)"),
-    re.compile(r"/\.cursor/worktrees/(?P<repo>[^/]+)/(?P<wt>[^/]+)"),
 ]
 
 
@@ -24,9 +22,8 @@ def where_of(cwd):
     for pattern in WORKTREE_PATTERNS:
         m = pattern.search(cwd)
         if m:
-            root = m.groupdict().get("root")
-            repo = m.groupdict().get("repo") or os.path.basename(root)
-            return repo, m.group("wt"), root, cwd[:m.end()]
+            root = m.group("root")
+            return os.path.basename(root), m.group("wt"), root, cwd[:m.end()]
     return os.path.basename(cwd.rstrip("/")) or cwd, None, None, None
 
 

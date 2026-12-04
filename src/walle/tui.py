@@ -28,7 +28,7 @@ MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long sele
 
 
 BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x", "close"), ("del", "delete"),
-       ("/", "search"), ("space", "mark"), ("tab", "filter"), ("?", "more")]
+       ("/", "search"), ("space", "mark"), ("?", "more")]
 HELP = [
     ("↑ ↓  j k", "move"),
     ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
@@ -40,7 +40,6 @@ HELP = [
     ("space", "mark; ⌫ deletes all marked"),
     ("e", "mark empty sessions"),
     ("/", "search as you type; ⏎ keeps it, esc clears it"),
-    ("tab", "all / claude / cursor"),
     ("w", "open in a Terminal window"),
     ("r", "refresh now"),
     ("", ""),
@@ -156,7 +155,7 @@ def tui():
 
     locale.setlocale(locale.LC_ALL, "")
 
-    view = {"agent": None, "query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False}
+    view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False}
     palette = {}
     tmux_mode = in_tmux()
     prefix = prefix_label()
@@ -168,7 +167,7 @@ def tui():
         view["checked"] = time.time()
         sessions = all_sessions()
         if tmux_mode:
-            # A session sitting in a tmux pane is running, Cursor chats included.
+            # A session sitting in a tmux pane is running.
             panes = tmux_panes()
             in_panes = {p["ref"] for p in panes if p["ref"]}
             for x in sessions:
@@ -241,8 +240,7 @@ def tui():
     def shown():
         q = view["query"].lower()
         sessions = [s for s in view["all"]
-                    if (not view["agent"] or s["agent"] == view["agent"])
-                    and (not q or q in " ".join(str(s.get(k) or "") for k in ("title", "project", "cwd", "branch", "firstPrompt")).lower())]
+                    if (not q or q in " ".join(str(s.get(k) or "") for k in ("title", "project", "cwd", "branch", "firstPrompt")).lower())]
         listed = {p: [(n, f) for n, f in wts if not q or q in n.lower()] for p, wts in view.get("worktrees", {}).items()}
         return tree(sessions, view.get("roots", {}), listed)
 
@@ -295,7 +293,7 @@ def tui():
         view["spinning"] = "working" in states.values()
         beside = view.get("beside")
         shown_ref = next((ref for ref, pane in view.get("pane_of", {}).items() if beside and pane == beside), None)
-        # Header: the search line while typing; else the count and filter, with a kept search on the row below
+        # Header: the search line while typing; else the count, with a kept search on the row below
         count = sum(1 for x in items if x["row"] == "session")
         cursor = None
         if view["typing"] is not None:
@@ -307,8 +305,7 @@ def tui():
             cursor = (0, 3 + len(typed))
         else:
             stdscr.addnstr(0, 1, "Sessions", w - 2, C["title"])
-            info = f" {count}" + (f"  {view['agent']}" if view["agent"] else "")
-            stdscr.addnstr(0, 9, info, max(0, w - 10), C["muted"])
+            stdscr.addnstr(0, 9, f" {count}", max(0, w - 10), C["muted"])
             if view["query"]:
                 clear = [("esc", C["key"]), (" clear", C["label"])]
                 right = w - 1 - sum(len(t) for t, _ in clear)
@@ -486,11 +483,8 @@ def tui():
             x = 11 + pad
             if w >= 90:
                 cost = f"${s['costUSD']:.2f}" if s.get("costUSD") else ""
-                stdscr.addnstr(y, x, f"{s['agent']:<6} {size(s['sizeBytes']):>5} {cost:>8}", 21, C["muted"])
-                x += 23
-            elif s["agent"] == "cursor":
-                stdscr.addnstr(y, x, "cursor ", 7, C["tag"])
-                x += 7
+                stdscr.addnstr(y, x, f"{size(s['sizeBytes']):>5} {cost:>8}", 14, C["muted"])
+                x += 16
             this = "  (this session)" if s["isCurrent"] else ""
             title = s["title"] + this
             # Labels for look-alike rows, longest first; the title always comes first.
@@ -779,10 +773,6 @@ def tui():
                     view["msg"] = "Nothing trashed."
             elif ch == "/":
                 view["typing"] = view["query"]
-            elif ch == "\t":
-                order = [None, "claude", "cursor"] if any(x["agent"] == "cursor" for x in view["all"]) else [None, "claude"]
-                view["agent"] = order[(order.index(view["agent"]) + 1) % len(order)] if view["agent"] in order else None
-                view["sel"], view["top"] = 0, 0
             elif ch == "r":
                 view["msg"] = "Loading…"
                 draw(stdscr, items)

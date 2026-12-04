@@ -22,12 +22,12 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
  t worktree   s shell             │
  x close      del delete          │
  / search     space mark          │
- tab filter   ? more              │
+ ? more                           │
 ──────────────────────────────────│
  walle 14:03:27 │ cpu 17% mem 0.8G │ ✻ Add dark mode   ! Login screen
 ```
 
-`✻` Claude is working, `!` it needs your OK or an answer, `●` it's waiting for you. Below the list: the selected session's branch, git state, model, effort, context and cost. Cursor CLI sessions are listed too, and deleted sessions go to the macOS Trash.
+`✻` Claude is working, `!` it needs your OK or an answer, `●` it's waiting for you. Below the list: the selected session's branch, git state, model, effort, context and cost. Deleted sessions go to the macOS Trash.
 
 ## Install
 
