@@ -26,7 +26,7 @@ HINTS = {
     "exists": [("⏎", "open Claude there"), ("esc", "back")],
     "pick": [("↑ ↓", "pick"), ("⏎", "use it"), ("esc", "back")],
     "type": [("← →", "or first letter"), ("⏎", "next"), ("esc", "back")],
-    "branch": [("⏎", "create"), ("home", "change the type"), ("esc", "back")],
+    "branch": [("⏎", "create"), ("esc", "change the type")],
 }
 
 
@@ -53,9 +53,9 @@ class Field:
             self.pos = max(0, p - 1)
         elif ch in (curses.KEY_RIGHT, "\x06"):
             self.pos = min(len(t), p + 1)
-        elif ch in (curses.KEY_HOME, "\x01"):
+        elif ch in (curses.KEY_HOME, curses.KEY_UP, "\x01"):
             self.pos = 0
-        elif ch in (curses.KEY_END, "\x05"):
+        elif ch in (curses.KEY_END, curses.KEY_DOWN, "\x05"):
             self.pos = len(t)
         elif ch == "\x15":
             self.put("", t[p:])
@@ -345,7 +345,7 @@ class Form:
         else:
             if self.error:
                 put(h - 2, 0, self.error, C["error"])
-            hint = HINTS[self.stage]
+            hint = HINTS[self.stage] if self.stage != "branch" or len(self.types) > 1 else [("⏎", "create"), ("esc", "back")]
         parts(h - 1, 0, [piece for key, what in hint for piece in ((key, C["soft"]), (f" {what}   ", C["muted"]))])
         if cursor:
             curses.curs_set(1)

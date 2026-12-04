@@ -113,9 +113,9 @@ def short_model(model):
     return f"{name} {'.'.join(version)}".strip()
 
 
-def ago(ms):
+def ago(ms, what="updated"):
     when = age(ms)
-    return "updated now" if when == "now" else f"updated {when} ago"
+    return f"{what} just now" if when == "now" else f"{what} {when} ago"
 
 
 def tokens(n):
@@ -342,7 +342,7 @@ def tui():
         if cur["row"] == "heading":
             lead = [(cur["note"], C["soft"], False)] + ([gap, (cur["cycle"], C["muted"], False)] if cur.get("cycle") else [])
             when = [("checking…", C["muted"], False)] if view["fetching"] else (
-                [(ago(cur["at"]) if cur.get("at") else "never fetched", C["muted"], False)])
+                [(ago(cur["at"], "checked") if cur.get("at") else "never checked", C["muted"], False)])
             error = [(cur["error"], C["error"], False)] if cur.get("error") else []
             return flow(lead, 2) + spread(error, when)
         lead = [(cur["status"], C["soft"], False)]
@@ -546,7 +546,9 @@ def tui():
                 title = fit(s["title"], w - 4, selected)
                 stdscr.addnstr(y, 3, title, w - 4, C["project"])
                 x = 3 + len(title)
-                for text, attr in ((f"  {s['note']}", C["muted"]), (f"  {until(s['ends'])}" if s.get("ends") else "", C["muted"]),
+                left = (s.get("ends") or 0) / 1000 - time.time()
+                ends = C["muted"] if left <= 0 else C["error"] if left < 86400 else C["note"] if left < 4 * 86400 else C["success"]
+                for text, attr in ((f"  {s['note']}", C["note"]), (f"  {until(s['ends'])}" if s.get("ends") else "", ends),
                                    (f"  {s['error']}" if s.get("error") else "", C["error"])):
                     if text and x + len(text) <= w - 1:
                         stdscr.addnstr(y, x, text, len(text), attr)

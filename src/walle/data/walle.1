@@ -350,11 +350,12 @@ For a new branch: its type
 then its name, filled in as
 .Ql bugfix/ABC-123-
 for you to finish.
-All of it can be changed there, the type too: Home, then
+All of it can be changed there: esc goes back to the type and keeps the rest,
+and for a one-off type, ↑ (or Home) jumps to the start for
 .Ql spike/
 or
-.Ql me/
-for a one-off.
+.Ql me/ ;
+↓ (or End) jumps to the end.
 .It
 The worktree is made, and Claude starts on the right, named after the branch:
 .Ql ABC-123: Fix Crash on Login ,
@@ -410,7 +411,8 @@ The Issues tab lists, under a heading for each:
 .It
 Linear: the issues assigned to you in your team's active cycle, those being
 worked on first, without done or canceled ones.
-The heading shows the cycle and when it ends.
+The heading shows the cycle and when it ends: green, orange from 3 days
+left, red on the last day.
 walle reads a personal API key from the macOS keychain; create one in
 Linear under Settings, Account, Security & access, and store it with
 .Dl security add-generic-password -U -s walle-linear -a \(dq$USER\(dq -w
@@ -439,7 +441,7 @@ or
 .Pa .worktrees/GH-12 ;
 the marks of a session running there show too.
 Below the list are the issue's status, labels and last update, and where its
-work goes.
+work goes; on a heading, when walle last checked it for issues.
 .Pp
 ⏎ on an issue opens that worktree's session, or a new Claude there.
 Without a worktree it opens the form of
