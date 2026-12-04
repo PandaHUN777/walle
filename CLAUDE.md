@@ -3,7 +3,7 @@
 A tmux workspace for Claude Code, in plain Python (3.9+, no packages) with curses and its own tmux server (`tmux -L walle`).
 
 - `src/walle/`: `cli.py` (commands), `tui.py` (the sessions list), `popup.py` (the new-worktree form), `worktrees.py`, `workspace.py` (tmux), `sessions.py`, `theme.py`
-- `src/walle/data/`: `tmux.conf`, the colour themes `dark.conf` / `light.conf` with `styles.conf`, `load.sh`
+- `src/walle/data/`: `tmux.conf`, the colour themes `dark.conf` / `light.conf` with `styles.conf`, `load.sh`, the manual `walle.1`
 - `./walle` runs this clone; `uv run pytest` runs the tests (they use a temporary HOME)
 
 ## Colours
@@ -16,6 +16,9 @@ A tmux workspace for Claude Code, in plain Python (3.9+, no packages) with curse
 ## Conventions
 
 - Comments only where the code can't say it (a why, a constraint, an ordering), one or two lines, as sparse as the file.
-- The README changes with the code: a new key, setting or behaviour goes into it.
-- Plans are GitHub issues (`enhancement`, `bug`, and `upstream` for Claude Code problems walle works around); a worktree for issue 12 is `GH-12`, and its last commit closes it (`Closes #12`).
+- Docs change with the code, each at its own depth:
+  - `data/walle.1` (mdoc, shown by `walle help`) is the full reference: every command, key, setting and behaviour. `mandoc -T lint` checks it; `tests/test_manual.py` fails when a `WALLE_*` variable is missing.
+  - `README.md` stays short: what walle is, install, the main commands and keys, then a pointer to `walle help`. Details belong in the manual, not here.
+  - A new key also goes into `HELP` in `tui.py` (the `?` screen), a new command into `cli.py`'s docstring.
+- Plans are GitHub issues, with no roadmap file (`enhancement`, `bug`, and `upstream` for Claude Code problems walle works around); a worktree for issue 12 is `GH-12`, and its last commit closes it (`Closes #12`).
 - The tmux features walle uses need tmux 3.3; check `tmux -V` before using anything newer.

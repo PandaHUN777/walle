@@ -14,15 +14,12 @@
                              its branch goes too if merged or gone upstream
   walle sidebar              show or hide the list on the left of the current tmux window
   walle stop [--yes]         stop the workspace and every Claude and shell in it; the sessions stay resumable
+  walle help                 the manual
 
 ID is `claude:<uuid>`, `cursor:<uuid>`, or a unique prefix of the uuid.
 Trashed sessions go to the macOS Trash, so they can be restored from Finder.
 
-Environment: WALLE_BRANCH_TYPES (default "feature bugfix hotfix chore release"; the first is the default),
-WALLE_TICKET_PROMPT (Claude's first message in a new ticket worktree, {ticket} for the ticket, {number} for its
-number; "" for none; git config walle.ticketPrompt sets it for one repo), WALLE_START (folder the workspace starts in,
-default the current one), WALLE_WIDTH (list width, default 20%), WALLE_DERIVED_DATA_ROOT (default
-Xcode's DerivedData location), WALLE_CLAUDE_TUI (classic, or fullscreen for Claude's fullscreen renderer).
+Keys, worktrees and settings: walle help.
 """
 
 import argparse
@@ -31,12 +28,15 @@ import os
 import shlex
 import sys
 import time
+from pathlib import Path
 
 from .common import HOME, WalleError, parse_duration, sh_quote
 from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash
 from .worktrees import cleanup_plan, create_worktree, do_cleanup, inside, parse_spec, repo_root, ticket_prompt
 from .workspace import cmd_fit, cmd_sidebar, cmd_stop, cmd_tmux, with_hooks
 from .tui import tui
+
+MANUAL = Path(__file__).resolve().parent / "data" / "walle.1"
 
 
 def interactive():
@@ -161,8 +161,12 @@ def main():
     sub.add_parser("fit", help="set the list back to its width and hidden windows to the size beside it (tmux runs it)")
     p = sub.add_parser("stop", help="stop the workspace and everything running in it; sessions stay resumable")
     p.add_argument("--yes", action="store_true")
+    sub.add_parser("help", help="the manual: keys, worktrees and settings")
     a = ap.parse_args()
 
+    if a.cmd == "help":
+        # A path, so man shows this copy without it being on MANPATH.
+        os.execvp("man", ["man", str(MANUAL)])
     if a.cmd == "sessions":
         return interactive()
     if a.cmd == "sidebar":

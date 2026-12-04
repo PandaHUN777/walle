@@ -1,0 +1,460 @@
+.\" -*- coding: utf-8 -*-
+.Dd December 4, 2026
+.Dt WALLE 1
+.Os
+.Sh NAME
+.Nm walle
+.Nd a tmux workspace for Claude Code
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Cm new
+.Op Ar ticket | name Op Ar title ...
+.Op Fl -type Ar type
+.Op Fl -branch Ar name
+.Op Fl -no-start
+.Nm
+.Cm clean
+.Ar name | path
+.Op Fl -yes
+.Nm
+.Cm list
+.Op Fl -json
+.Op Fl -agent Cm claude | cursor
+.Op Fl -project Ar text
+.Nm
+.Cm resume
+.Ar id
+.Op Fl -print
+.Nm
+.Cm trash
+.Ar id ...
+.Op Fl -yes
+.Nm
+.Cm prune
+.Op Fl -empty
+.Op Fl -older-than Ar age
+.Op Fl -project Ar text
+.Op Fl -agent Ar agent
+.Op Fl -yes
+.Nm
+.Cm sessions | sidebar | stop | help
+.Sh DESCRIPTION
+.Nm
+opens a tmux workspace with your Claude Code sessions in a list on the left
+and Claude on the right.
+Each ticket can get its own git worktree, which is removed again in one step,
+caches included.
+It runs its own tmux server
+.Pq Ql tmux -L walle ,
+so
+.Pa ~/.tmux.conf
+isn't used.
+.Pp
+Projects are headings in the list, their worktrees
+.Pq Sq ⑂
+sit below them, and sessions below those.
+A running session shows what Claude is doing, and the tmux window names show
+the same marks:
+.Pp
+.Bl -tag -width 3n -compact -offset indent
+.It ✻
+working
+.It !
+needs your OK or an answer
+.It ●
+waiting for you
+.El
+.Pp
+.Sq ❯
+is the selected session, and a long name scrolls so you can read it; the one
+open on the right has an orange title.
+Below the list are the selected session's branch and git state, then its
+messages and cost:
+.Pp
+.Bl -tag -width 8n -compact -offset indent
+.It ↑ ↓
+commits to push, to pull
+.It + ✎ ✘ \&?
+files staged, modified, deleted, untracked
+.It ✖
+conflicts
+.El
+.Pp
+Nothing means no changes.
+The folder shows too where the list doesn't say it: on a project or worktree,
+for a session in a subfolder, or when the folder is gone.
+.Pp
+Cursor CLI sessions and Claude's background sessions are listed too; a
+background one opens with
+.Ql claude attach .
+Deleted sessions go to the macOS Trash, so Finder can bring them back.
+.Sh COMMANDS
+.Bl -tag -width Ds
+.It Nm
+Open the workspace, or come back to it.
+.It Cm new Op Ar ticket | name Op Ar title ...
+Claude in a new worktree of the repo you're in, as described in
+.Sx WORKTREES ,
+without asking: the first branch it finds, otherwise a new one of the first
+type.
+Running it again reuses the worktree.
+Without a name, or outside git, Claude right here; in a walle shell, use it
+instead of
+.Ql claude ,
+so Claude gets walle's hooks.
+.Bl -tag -width Ds
+.It Fl -type Ar type
+the type of a new branch, instead of the first of
+.Ev WALLE_BRANCH_TYPES
+.It Fl -branch Ar name
+the branch to use or create, instead of looking for one
+.It Fl -no-start
+only prepare the worktree
+.El
+.It Cm clean Ar name | path
+Remove a worktree: the folder, the Xcode DerivedData built from it, its Claude
+sessions (to the Trash), and its branch, but only if it's merged or gone from
+.Ql origin .
+It shows what it will remove and asks first, unless
+.Fl -yes .
+It refuses while a session runs there or anything is uncommitted.
+.It Cm list
+Print all sessions;
+.Fl -json
+for scripts.
+.It Cm resume Ar id
+Open the session in a Terminal window;
+.Fl -print
+prints the command instead.
+.It Cm trash Ar id ...
+Move sessions to the Trash.
+.It Cm prune
+Print the sessions idle for
+.Fl -older-than Ar age
+.Pq like Ql 30d
+or the
+.Fl -empty
+ones, without a single prompt;
+.Fl -yes
+trashes them.
+.It Cm sessions
+The sessions list on its own, in this terminal.
+.It Cm sidebar
+Show or hide the list in the current tmux window, like
+.Ql Ctrl-A \&[ .
+.It Cm stop
+End the workspace and every Claude and shell in it; the sessions stay
+resumable.
+.It Cm help
+Show this manual.
+.El
+.Pp
+An
+.Ar id
+is
+.Ql claude: Ns Ar uuid ,
+.Ql cursor: Ns Ar uuid ,
+or a unique prefix of the uuid.
+.Sh KEYS
+.Ss \&In the list
+.Bl -tag -width "space" -compact
+.It ↑ ↓ j k
+move
+.It ⏎ o
+open the session on the right; on a project or worktree, a new Claude there
+.It n
+a new Claude in that folder
+.It t
+a new worktree in that repo, with Claude in it; see
+.Sx WORKTREES
+.It s
+a shell in that folder
+.It x
+close a running session
+.It ⌫
+delete a session (to the Trash); on a worktree, remove it like
+.Cm clean
+.It space
+mark a session;
+.Sq ⌫
+then deletes all marked
+.It e
+mark the empty sessions
+.It /
+search
+.It tab
+show all, Claude or Cursor sessions
+.It w
+open in a Terminal window
+.It r
+refresh now
+.It ?
+every key
+.El
+.Ss \&In the workspace
+The prefix is
+.Ql Ctrl-A ,
+since Claude uses
+.Ql Ctrl-B .
+.Pp
+.Bl -tag -width "Ctrl-A Space" -compact
+.It ⇧← ⇧→
+switch between the list and Claude
+.It Ctrl-A Space
+back to the last pane
+.It Ctrl-A \&[
+hide or show the list
+.It Ctrl-A z
+zoom the current pane
+.It Ctrl-A x
+close a pane
+.It Ctrl-A d
+detach; everything keeps running
+.It Ctrl-A k
+scroll mode, to read back through Claude's output
+.It Ctrl-A v
+scroll mode where you are, to select and copy with the keys
+.It Ctrl-A Ctrl-A
+send Ctrl-A through (start of line)
+.It drag
+copy to the clipboard
+.El
+.Ss \&In scroll mode
+.Bl -tag -width "Ctrl-A Space" -compact
+.It k j
+scroll 3 lines, like the wheel
+.It u d
+half a screen
+.It g G
+top or bottom
+.It ↑ ↓
+move the cursor a line
+.It v , then y
+select from the cursor, then copy
+.It / Ar text No ⏎
+search up; then
+.Sq n
+and
+.Sq N
+for the older and newer match
+.It q
+back
+.El
+.Pp
+The status bar shows the CPU (100% is one core, as in Activity Monitor) and
+memory of everything in the workspace.
+.Sh WORKTREES
+.Sq t
+in the list opens a form in the middle of the workspace:
+.Bl -enum
+.It
+A ticket or name, like
+.Ql ABC-123 ,
+.Ql ABC-123 login page
+or
+.Ql try parser .
+Below it you see the folder
+.Pq Pa .worktrees/ABC-123 ,
+the branch it would use, and the base a new branch starts from: the default
+branch of
+.Ql origin ,
+like
+.Ql origin/main .
+walle fetches
+.Ql origin
+meanwhile.
+.It
+⏎ first checks the folder: if it already exists, ⏎ again opens a new Claude
+there.
+Otherwise walle looks for branches, locally and on
+.Ql origin :
+for a ticket, any with
+.Ql ABC-123
+in its name; for a name,
+.Ql try-parser
+under any type, like
+.Ql chore/try-parser .
+A single one is used right away.
+With several, or one checked out in another worktree, you pick one (that
+worktree opens instead) or a new branch.
+.It
+For a new branch: its type
+.Po
+.Ql feature ,
+.Ql bugfix ,
+.Ql hotfix ,
+.Ql chore ,
+.Ql release ;
+← → or the first letter
+.Pc ,
+then its name, filled in as
+.Ql bugfix/ABC-123-
+for you to finish.
+All of it can be changed there, the type too: Home, then
+.Ql spike/
+or
+.Ql me/
+for a one-off.
+.It
+The worktree is made, and Claude starts on the right, named after the branch:
+.Ql ABC-123: Fix Crash on Login ,
+or
+.Ql Try Parser
+for a name.
+For a ticket, its first message asks it to read the ticket
+.Pq Ev WALLE_TICKET_PROMPT .
+A problem shows in red in the form: fix it and press ⏎ again, or Esc to
+go back.
+.El
+.Pp
+Both fields take only letters, digits,
+.Ql -
+and
+.Ql _
+(the branch name
+.Ql /
+too); a space becomes
+.Ql - .
+.Pp
+Under the hood walle creates
+.Pa <repo>/.worktrees/ABC-123 ,
+which git ignores through
+.Pa .git/info/exclude ;
+checks out the branch it found (tracking the one on
+.Ql origin
+when only
+.Ql origin
+has it), or creates the new one from the base; and copies
+.Pa .claude/settings.local.json
+and whatever
+.Pa .worktreeinclude
+lists.
+.Pp
+Fastlane projects often share one DerivedData folder.
+In a worktree with an
+.Pa .xcodeproj
+or
+.Pa .xcworkspace ,
+walle points
+.Ev SCAN_DERIVED_DATA_PATH ,
+.Ev GYM_DERIVED_DATA_PATH
+and
+.Ev WALLE_DERIVED_DATA
+at the worktree's own folder, through its
+.Pa .claude/settings.local.json .
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev WALLE_BRANCH_TYPES
+The branch types to offer; the first is the default.
+Default:
+.Ql feature bugfix hotfix chore release .
+.Ql git config walle.branchTypes \(dqfeat fix\(dq
+sets them for one repo.
+.It Ev WALLE_TICKET_PROMPT
+Claude's first message in a new ticket worktree, with
+.Ql {ticket}
+for the ticket and
+.Ql {number}
+for its number; empty for none.
+.Ql git config walle.ticketPrompt
+sets it for one repo, so that, for example,
+.Ql GH-12
+means GitHub issue 12 there.
+.It Ev WALLE_START
+The folder a new workspace starts in; the current one by default.
+.It Ev WALLE_WIDTH
+The list's width,
+.Ql 20%
+by default, or a number of columns; it's kept when the terminal resizes.
+.It Ev WALLE_DERIVED_DATA_ROOT
+Xcode's DerivedData location.
+.It Ev WALLE_THEME
+.Ql auto
+by default: dark or light colours after the terminal's background (or Claude
+Code's
+.Ql /theme
+when the terminal doesn't say);
+.Ql dark
+or
+.Ql light
+to choose.
+.It Ev WALLE_CLAUDE_TUI
+.Ql classic
+by default;
+.Ql fullscreen
+for Claude's fullscreen renderer (see
+.Sx NOTES ) ,
+after
+.Nm
+.Cm stop .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/walle/tmux.conf
+Your own tmux settings, read last; a different prefix too
+.Pq Ql set -g prefix C-s ,
+which the hints then show.
+.It Pa .worktreeinclude
+Gitignored files to copy into a new worktree, one per line.
+.El
+.Sh NOTES
+.Bl -bullet
+.It
+Your Claude settings stay untouched.
+walle passes Claude its hooks (for the marks, and to clear the history on
+.Ql /clear )
+with
+.Ql claude --settings ,
+only for the Claudes it starts.
+.It
+Claude runs with its classic renderer, so the whole conversation is in tmux's
+history, where scroll mode and search reach it.
+The downside: copies of Claude's screen can stay in the history, from a reply
+taller than the pane while it streams, and each time the pane gets narrower: a
+narrower terminal window (dragging leaves one per step),
+.Ql Ctrl-A z
+back from zoom,
+.Ql Ctrl-A \&[
+bringing the list back.
+Opening a session doesn't narrow it, since windows out of sight keep the size
+of the pane beside the list.
+With
+.Ql WALLE_CLAUDE_TUI=fullscreen
+there are no copies, but tmux keeps no history of Claude either; it scrolls
+and searches with its own keys.
+.It
+The marks change as Claude works; new sessions, message counts, cost and git
+state follow within 5 seconds.
+A Claude you start yourself with
+.Ql claude
+in a walle shell gets no hooks, so its mark comes from Claude's own status
+every 5 seconds, and
+.Ql /clear
+leaves the history.
+Start it with
+.Nm
+.Cm new
+instead.
+.It
+Each pane keeps its last 10,000 lines.
+Older output is still in Claude's transcript: ⏎ on the session, or
+.Nm
+.Cm resume ,
+opens it again.
+.It
+After updating walle,
+.Ql Ctrl-A \&[
+twice restarts the list with the new code; the Claude sessions keep running.
+.It
+Light or dark is decided when the list starts, for the list, the popup and the
+tmux bar.
+After switching your terminal's colours,
+.Ql Ctrl-A \&[
+twice picks them up.
+.El
+.Sh SEE ALSO
+.Xr git-worktree 1 ,
+.Xr tmux 1
+.Pp
+.Lk https://github.com/fromastwithlove/walle
