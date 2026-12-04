@@ -118,20 +118,10 @@ def test_xcode_folder_is_named_like_xcode_names_it():
     assert folder == worktrees.derived_data_root() / "App-hbtoulklunukdoabpfeenpswzjcu"
 
 
-def test_xcode_worktree_gets_the_swift_packages_and_no_derived_data_settings(repo):
+def test_xcode_worktree_gets_no_derived_data_settings(repo):
     commit(repo, "App.xcworkspace/contents.xcworkspacedata")
     git(repo, "push", "-q")
-    packages = worktrees.xcode_folder(repo / "App.xcworkspace") / "SourcePackages"
-    (packages / "checkouts" / "lib").mkdir(parents=True)
-    (packages / "checkouts" / "lib" / "Package.swift").write_text("// lib")
-    (packages / "workspace-state.json").write_text(json.dumps({"object": {"artifacts": [
-        {"path": str(packages / "artifacts" / "x.xcframework")}, {"path": str(repo / "Local")}, {"path": "/elsewhere"}]}}))
-    wt, _, notes = create_worktree(str(repo), "ABC-3")
-    copied = worktrees.xcode_folder(repo / ".worktrees" / "ABC-3" / "App.xcworkspace") / "SourcePackages"
-    assert (copied / "checkouts" / "lib" / "Package.swift").read_text() == "// lib"
-    paths = [a["path"] for a in json.loads((copied / "workspace-state.json").read_text())["object"]["artifacts"]]
-    assert paths == [str(copied / "artifacts" / "x.xcframework"), str(repo / ".worktrees" / "ABC-3" / "Local"), "/elsewhere"]
-    assert "Copied the Swift packages." in notes
+    wt, _, _ = create_worktree(str(repo), "ABC-3")
     assert not (repo / ".worktrees" / "ABC-3" / ".claude" / "settings.local.json").exists()
     assert git(wt, "status", "--porcelain") == ""
 

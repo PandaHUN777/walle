@@ -1,7 +1,6 @@
 """Git worktrees per ticket: creating them and cleaning them up with their caches and sessions."""
 
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -251,46 +250,6 @@ def link_bundle(root, wt):
     return True
 
 
-def moved(value, pairs):
-    """value (parsed JSON) with every path under one of pairs' old folders moved to its new one."""
-    if isinstance(value, dict):
-        return {k: moved(v, pairs) for k, v in value.items()}
-    if isinstance(value, list):
-        return [moved(v, pairs) for v in value]
-    if isinstance(value, str):
-        for old, new in pairs:
-            if value == old or value.startswith(old + "/"):
-                return new + value[len(old):]
-    return value
-
-
-def copy_source_packages(root, wt):
-    """Clone the main checkout's resolved Swift packages into the worktree's DerivedData folder, so Xcode doesn't
-    fetch them again. APFS clones take no space; the paths Xcode recorded move to the worktree."""
-    theirs, mine = xcode_container(root), xcode_container(wt)
-    if not theirs or not mine:
-        return False
-    src, dst = xcode_folder(theirs) / "SourcePackages", xcode_folder(mine) / "SourcePackages"
-    if not src.is_dir() or dst.exists():
-        return False
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        copied = subprocess.run(["cp", "-cR", str(src), str(dst)], capture_output=True, timeout=600).returncode == 0
-        state = dst / "workspace-state.json"
-        if copied and state.is_file():
-            pairs = [(str(src), str(dst)), (str(root), str(wt))]
-            state.write_text(json.dumps(moved(json.loads(state.read_text()), pairs), indent=2))
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        copied = False
-    if not copied:
-        shutil.rmtree(dst, ignore_errors=True)
-        try:
-            dst.parent.rmdir()
-        except OSError:
-            pass
-    return copied
-
-
 def add_worktree(root, spec, branch, notes, base=None):
     """git worktree add <root>/.worktrees/<name> with branch: a lookup() entry, or the name of a new branch."""
     wt = Path(root) / ".worktrees" / spec["name"]
@@ -322,8 +281,6 @@ def add_worktree(root, spec, branch, notes, base=None):
         notes.append("Copied the local settings.")
     if link_bundle(root, wt):
         notes.append("Linked the gems in vendor/bundle.")
-    if copy_source_packages(root, wt):
-        notes.append("Copied the Swift packages.")
     return str(wt), session_label(name, spec["ticket"])
 
 
