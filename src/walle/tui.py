@@ -12,6 +12,7 @@ from .sessions import (
     SPINNER, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
     session_state, tree
 )
+from .theme import DATA, detect
 from .worktrees import cleanup_plan, do_cleanup, git_state, repo_root
 from .workspace import (
     close_session, find_pane, in_tmux, open_popup, pane_scan, popup_ok, prefix_label, sync_window_names, tmux,
@@ -91,46 +92,45 @@ def log_error():
     return path
 
 
-def make_palette(curses):
-    """Muted colours for dark backgrounds; falls back to plain attributes on 8-colour terminals."""
+def make_palette(curses, theme="dark"):
+    """Colours by role, for a dark or light background; plain attributes on 8-colour terminals."""
     rich = curses.has_colors() and curses.COLORS >= 256
-    spec = {  # name: (256-colour fg, 8-colour fg, extra attribute[, 256-colour bg, 8-colour bg])
-        "title": (173, curses.COLOR_RED, curses.A_BOLD),
-        "accent": (173, curses.COLOR_RED, curses.A_BOLD),
-        "project": (231, -1, curses.A_BOLD),
-        "chosen": (231, -1, curses.A_BOLD),
-        "text": (252, -1, 0),
-        "soft": (250, -1, 0),
-        "muted": (246, -1, 0),
-        "mark": (147, curses.COLOR_BLUE, 0),
-        "tag": (147, curses.COLOR_BLUE, 0),
-        "note": (173, curses.COLOR_RED, 0),
-        "key": (173, curses.COLOR_RED, curses.A_BOLD),
-        "label": (250, -1, 0),
-        "rule": (239, -1, 0),
-        "branch": (147, curses.COLOR_BLUE, curses.A_BOLD),
-        "dirty": (173, curses.COLOR_RED, 0),
-        "sync": (110, curses.COLOR_CYAN, 0),
-        "staged": (180, curses.COLOR_YELLOW, 0),
-        "deleted": (174, curses.COLOR_RED, 0),
-        "untracked": (250, -1, 0),
-        "conflict": (203, curses.COLOR_RED, curses.A_BOLD),
-        "cost": (223, curses.COLOR_YELLOW, 0),
-        "costly": (173, curses.COLOR_RED, curses.A_BOLD),
-        "alert": (196, curses.COLOR_RED, curses.A_BOLD),
-        "badge": (231, curses.COLOR_WHITE, curses.A_BOLD, 196, curses.COLOR_RED),
-        # Claude Code's own colours, as near as 256 colours get: its orange, the lavender of its selected
-        # menu items, its green and its error red.
-        "claude": (173, curses.COLOR_RED, 0),
-        "suggestion": (147, curses.COLOR_BLUE, 0),
-        "picked": (147, curses.COLOR_BLUE, curses.A_BOLD),
-        "success": (71, curses.COLOR_GREEN, 0),
-        "error": (204, curses.COLOR_RED, 0),
+    light = theme == "light"
+    spec = {  # role: (256-colour fg on dark, on light, 8-colour fg, extra attribute[, 256-colour bg, 8-colour bg])
+        "title": (173, 166, curses.COLOR_RED, curses.A_BOLD),
+        "accent": (173, 166, curses.COLOR_RED, curses.A_BOLD),
+        "brand": (173, 166, curses.COLOR_RED, 0),
+        "project": (231, 16, -1, curses.A_BOLD),
+        "chosen": (231, 16, -1, curses.A_BOLD),
+        "text": (252, 237, -1, 0),
+        "soft": (250, 239, -1, 0),
+        "muted": (246, 243, -1, 0),
+        "mark": (147, 62, curses.COLOR_BLUE, 0),
+        "tag": (147, 62, curses.COLOR_BLUE, 0),
+        "selection": (147, 62, curses.COLOR_BLUE, 0),
+        "selected": (147, 62, curses.COLOR_BLUE, curses.A_BOLD),
+        "note": (173, 166, curses.COLOR_RED, 0),
+        "key": (173, 166, curses.COLOR_RED, curses.A_BOLD),
+        "label": (250, 239, -1, 0),
+        "rule": (239, 251, -1, 0),
+        "branch": (147, 62, curses.COLOR_BLUE, curses.A_BOLD),
+        "dirty": (173, 166, curses.COLOR_RED, 0),
+        "sync": (110, 31, curses.COLOR_CYAN, 0),
+        "staged": (180, 136, curses.COLOR_YELLOW, 0),
+        "deleted": (174, 131, curses.COLOR_RED, 0),
+        "untracked": (250, 243, -1, 0),
+        "conflict": (203, 160, curses.COLOR_RED, curses.A_BOLD),
+        "cost": (223, 130, curses.COLOR_YELLOW, 0),
+        "costly": (173, 166, curses.COLOR_RED, curses.A_BOLD),
+        "success": (71, 28, curses.COLOR_GREEN, 0),
+        "error": (204, 125, curses.COLOR_RED, 0),
+        "alert": (196, 160, curses.COLOR_RED, curses.A_BOLD),
+        "badge": (231, 231, curses.COLOR_WHITE, curses.A_BOLD, 196 if not light else 160, curses.COLOR_RED),
     }
     out = {}
-    for n, (name, (fg, fg8, attr, *bg)) in enumerate(spec.items(), start=1):
+    for n, (name, (dark, bright, fg8, attr, *bg)) in enumerate(spec.items(), start=1):
         if curses.has_colors():
-            curses.init_pair(n, fg if rich else fg8, (bg[0] if rich else bg[1]) if bg else -1)
+            curses.init_pair(n, (bright if light else dark) if rich else fg8, (bg[0] if rich else bg[1]) if bg else -1)
             attr |= curses.color_pair(n)
         elif bg:
             attr |= curses.A_REVERSE
@@ -149,6 +149,9 @@ def tui():
     palette = {}
     tmux_mode = in_tmux()
     prefix = prefix_label()
+    theme = detect()
+    if tmux_mode and tmux("show", "-gv", "@walle_theme").stdout.strip() != theme:
+        tmux("source-file", str(DATA / f"{theme}.conf"))
 
     def load():
         view["checked"] = time.time()
@@ -531,7 +534,7 @@ def tui():
         stdscr.keypad(True)
         if curses.has_colors():
             curses.use_default_colors()
-        palette.update(make_palette(curses))
+        palette.update(make_palette(curses, theme))
         view["msg"] = "Loading…"
         draw(stdscr, [])
         load()

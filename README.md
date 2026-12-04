@@ -137,6 +137,7 @@ Under the hood it:
 | `WALLE_START` | the folder a new workspace starts in; the current one |
 | `WALLE_WIDTH` | the list's width, `20%` or a number of columns; it's kept when the terminal resizes |
 | `WALLE_DERIVED_DATA_ROOT` | Xcode's DerivedData location |
+| `WALLE_THEME` | `auto`: dark or light colours after the terminal's background (or Claude Code's `/theme` when the terminal doesn't say); `dark` or `light` to choose |
 | `WALLE_CLAUDE_TUI` | `classic`; `fullscreen` for Claude's fullscreen renderer (see below), after `walle stop` |
 
 walle runs its own tmux server, so your `~/.tmux.conf` isn't used. Your own tmux settings go in `~/.config/walle/tmux.conf`, a different prefix too (`set -g prefix C-s`); the hints then show it.
@@ -148,6 +149,7 @@ walle runs its own tmux server, so your `~/.tmux.conf` isn't used. Your own tmux
 - **The marks change as Claude works**; new sessions, message counts, cost and git state follow within 5 seconds. A Claude you start yourself with `claude` in a walle shell gets no hooks, so its mark comes from Claude's own status every 5 seconds, and `/clear` leaves the history. Start it with `walle new` instead, and it gets them.
 - **Each pane keeps its last 10,000 lines.** Older output is still in Claude's transcript: `⏎` on the session, or `walle resume`, opens it again.
 - **After updating walle**, `Ctrl-A [` twice restarts the list with the new code; the Claude sessions keep running.
+- **Light or dark** is decided when the list starts, for the list, the popup and the tmux bar. After switching your terminal's colours, `Ctrl-A [` twice picks them up.
 
 ## Development
 

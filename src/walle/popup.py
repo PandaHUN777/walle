@@ -11,7 +11,7 @@ from pathlib import Path
 from .common import WalleError
 from .sessions import SPINNER
 from .tui import SafeScreen, make_palette
-from .workspace import tmux_open
+from .workspace import tmux, tmux_open
 from .worktrees import (
     add_worktree, base_of, branch_of, branch_types, clean_branch, clean_name, fetch_origin, has_origin, lookup,
     TICKET_AT_START, parse_spec, session_label, ticket_prompt, valid_branch
@@ -236,20 +236,20 @@ class Form:
             return []
         if self.stage == "pick":
             b = (self.found + [NEW])[self.pick]
-            return [("new branch, its type and name next", C["muted"])] if b is NEW else [(b["name"], C["suggestion"])]
+            return [("new branch, its type and name next", C["muted"])] if b is NEW else [(b["name"], C["selection"])]
         if self.stage in ("type", "branch"):
             name = self.branch.text if self.stage == "branch" else f"{self.types[self.type_i]}/{self.tail}"
-            return [(name, C["suggestion"]), ("  new", C["success"])]
+            return [(name, C["selection"]), ("  new", C["success"])]
         if self.stage == "exists":
-            return [(self.on, C["suggestion"])]
+            return [(self.on, C["selection"])]
         checking = [("  checking origin…", C["muted"])] if self.fetch == "running" else []
         if not self.found:
-            return [(f"{self.types[0]}/{spec['branch']}", C["suggestion"]), ("  new", C["success"])] + checking
+            return [(f"{self.types[0]}/{spec['branch']}", C["selection"]), ("  new", C["success"])] + checking
         if len(self.found) > 1:
             return [(f"{len(self.found)} branches have it, ⏎ to pick", C["text"])]
         b = self.found[0]
         where = f"  checked out in {Path(b['worktree']).name}" if b["worktree"] else "  on origin" if b["remote"] else "  exists"
-        return [(b["name"], C["suggestion"]), (where, C["muted"])] + checking
+        return [(b["name"], C["selection"]), (where, C["muted"])] + checking
 
     def draw(self):
         scr, C = self.scr, self.C
@@ -259,11 +259,11 @@ class Form:
             top, left = (H - h) // 2, (W - w) // 2
             for y in range(top, top + h):
                 scr.addnstr(y, left, " " * w, w)
-            scr.addnstr(top, left, "╭" + "─" * (w - 2) + "╮", w, C["claude"])
+            scr.addnstr(top, left, "╭" + "─" * (w - 2) + "╮", w, C["brand"])
             for y in range(top + 1, top + h - 1):
-                scr.addnstr(y, left, "│", 1, C["claude"])
-                scr.addnstr(y, left + w - 1, "│", 1, C["claude"])
-            scr.addnstr(top + h - 1, left, "╰" + "─" * (w - 2) + "╯", w, C["claude"])
+                scr.addnstr(y, left, "│", 1, C["brand"])
+                scr.addnstr(y, left + w - 1, "│", 1, C["brand"])
+            scr.addnstr(top + h - 1, left, "╰" + "─" * (w - 2) + "╯", w, C["brand"])
             title = f" New worktree · {Path(self.root).name} "
             scr.addnstr(top, left + 2, title, w - 4, C["title"])
             y0, x0, h, w = top + 1, left + 2, h - 2, w - 4
@@ -297,7 +297,7 @@ class Form:
         if self.spec:
             exists = self.folder().is_dir()
             parts(3, 0, [("folder  ", C["muted"]), (f".worktrees/{self.spec['name']}", C["text"])]
-                  + ([("  exists", C["suggestion"])] if exists else []))
+                  + ([("  exists", C["selection"])] if exists else []))
             parts(4, 0, [("branch  ", C["muted"])] + self.branch_line())
             fetch = {"running": "  fetching origin…", False: "  couldn't fetch origin"}.get(self.fetch, "")
             parts(5, 0, [("base    ", C["muted"]), (self.base, C["text"]), (fetch, C["muted"] if self.fetch else C["error"])])
@@ -314,11 +314,11 @@ class Form:
             start = max(0, min(self.pick - room + 1, len(choices) - room))
             for n, b in enumerate(choices[start:start + room]):
                 at, picked = start + n, start + n == self.pick
-                x = put(body + 1 + n, 0, "❯ " if picked else "  ", C["suggestion"])
+                x = put(body + 1 + n, 0, "❯ " if picked else "  ", C["selection"])
                 if b is NEW:
-                    put(body + 1 + n, x, "New branch…", C["picked"] if picked else C["text"])
+                    put(body + 1 + n, x, "New branch…", C["selected"] if picked else C["text"])
                     continue
-                x = put(body + 1 + n, x, b["name"], C["picked"] if picked else C["text"])
+                x = put(body + 1 + n, x, b["name"], C["selected"] if picked else C["text"])
                 note = (f"  open in {Path(b['worktree']).name}" if b["worktree"] else "  on origin" if b["remote"] else "")
                 put(body + 1 + n, x, note, C["muted"])
         elif self.stage == "type":
@@ -326,13 +326,13 @@ class Form:
             x = 0
             for i, t in enumerate(self.types):
                 picked = i == self.type_i
-                x = put(body + 1, x, "❯ " if picked else "  ", C["suggestion"])
-                x = put(body + 1, x, t, C["picked"] if picked else C["text"]) + 2
+                x = put(body + 1, x, "❯ " if picked else "  ", C["selection"])
+                x = put(body + 1, x, t, C["selected"] if picked else C["text"]) + 2
         elif self.stage == "branch":
             field(body + 1, "Branch name", self.branch, True)
         if self.busy:
             spin = SPINNER[int(time.time() * 8) % len(SPINNER)]
-            parts(h - 2, 0, [(spin + " ", C["claude"]), (self.busy["text"], C["claude"])])
+            parts(h - 2, 0, [(spin + " ", C["brand"]), (self.busy["text"], C["brand"])])
             hint = [("esc", "stop waiting")] if self.busy.get("cancel") else []
             cursor = None
         else:
@@ -386,7 +386,8 @@ def popup_main(root, pane, result):
         scr.keypad(True)
         if curses.has_colors():
             curses.use_default_colors()
-        return Form(scr, root, make_palette(curses), framed=False).run()
+        theme = tmux("show", "-gv", "@walle_theme").stdout.strip() or "dark"
+        return Form(scr, root, make_palette(curses, theme), framed=False).run()
 
     res = curses.wrapper(run)
     if not res:
