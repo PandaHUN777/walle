@@ -1,5 +1,6 @@
 """Git worktrees per ticket: creating them and cleaning them up with their caches and sessions."""
 
+import hashlib
 import json
 import os
 import re
@@ -27,8 +28,13 @@ def repo_root(path):
     return str(common.parent) if common and common.name == ".git" else None
 
 
-def is_xcode(folder):
-    return any(Path(folder).glob("*.xcworkspace")) or any(Path(folder).glob("*.xcodeproj"))
+def xcode_container(folder):
+    """The workspace Xcode opens in folder, else its project, else None."""
+    for pattern in ("*.xcworkspace", "*.xcodeproj"):
+        found = sorted(Path(folder).glob(pattern))
+        if found:
+            return found[0]
+    return None
 
 
 def derived_data_root():
@@ -44,8 +50,22 @@ def derived_data_root():
     return HOME / "Library" / "Developer" / "Xcode" / "DerivedData"
 
 
+def xcode_folder(container):
+    """The DerivedData folder Xcode and xcodebuild use for a workspace or project: its name, then its path's MD5 as
+    two halves of 14 base-26 letters."""
+    digest = hashlib.md5(str(container).encode()).digest()
+    letters = ""
+    for half in (digest[:8], digest[8:]):
+        n, part = int.from_bytes(half, "big"), ""
+        for _ in range(14):
+            n, r = divmod(n, 26)
+            part = chr(ord("a") + r) + part
+        letters += part
+    return derived_data_root() / f"{Path(container).stem}-{letters}"
+
+
 def walle_derived_data(root, name):
-    """The DerivedData folder walle points fastlane at for worktree `name` of `root`."""
+    """The DerivedData folder older walle versions pointed fastlane at for worktree `name` of `root`."""
     return derived_data_root() / f"walle-{Path(root).name}-{name}"
 
 
@@ -216,20 +236,59 @@ def copy_local_files(root, wt):
     return copied
 
 
-def set_derived_data(root, wt, name):
-    """Point fastlane (its env vars win over the Scanfile) and Claude's builds at this worktree's own DerivedData."""
-    path = str(walle_derived_data(root, name))
-    settings = Path(wt) / ".claude" / "settings.local.json"
+def link_bundle(root, wt):
+    """Share the main checkout's gems, a git-ignored vendor/bundle, instead of a bundle install in each worktree."""
+    src, dst = Path(root) / "vendor" / "bundle", Path(wt) / "vendor" / "bundle"
+    if not src.is_dir() or dst.exists() or dst.is_symlink():
+        return False
+    if git(root, "check-ignore", "-q", "vendor/bundle").returncode != 0:
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.symlink_to(src)
+    # A link isn't a directory to git, so a `vendor/bundle/` rule doesn't ignore it.
+    if git(wt, "check-ignore", "-q", "vendor/bundle").returncode != 0:
+        add_exclude(root, "/vendor/bundle")
+    return True
+
+
+def moved(value, pairs):
+    """value (parsed JSON) with every path under one of pairs' old folders moved to its new one."""
+    if isinstance(value, dict):
+        return {k: moved(v, pairs) for k, v in value.items()}
+    if isinstance(value, list):
+        return [moved(v, pairs) for v in value]
+    if isinstance(value, str):
+        for old, new in pairs:
+            if value == old or value.startswith(old + "/"):
+                return new + value[len(old):]
+    return value
+
+
+def copy_source_packages(root, wt):
+    """Clone the main checkout's resolved Swift packages into the worktree's DerivedData folder, so Xcode doesn't
+    fetch them again. APFS clones take no space; the paths Xcode recorded move to the worktree."""
+    theirs, mine = xcode_container(root), xcode_container(wt)
+    if not theirs or not mine:
+        return False
+    src, dst = xcode_folder(theirs) / "SourcePackages", xcode_folder(mine) / "SourcePackages"
+    if not src.is_dir() or dst.exists():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
     try:
-        data = json.loads(settings.read_text()) if settings.exists() else {}
-    except ValueError:
-        raise WalleError(f"{settings} isn't valid JSON; DerivedData wasn't set up")
-    data.setdefault("env", {}).update({"SCAN_DERIVED_DATA_PATH": path, "GYM_DERIVED_DATA_PATH": path, "WALLE_DERIVED_DATA": path})
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    settings.write_text(json.dumps(data, indent=2) + "\n")
-    if git(wt, "check-ignore", "-q", ".claude/settings.local.json").returncode != 0:
-        add_exclude(root, "/.claude/settings.local.json")
-    return path
+        copied = subprocess.run(["cp", "-cR", str(src), str(dst)], capture_output=True, timeout=600).returncode == 0
+        state = dst / "workspace-state.json"
+        if copied and state.is_file():
+            pairs = [(str(src), str(dst)), (str(root), str(wt))]
+            state.write_text(json.dumps(moved(json.loads(state.read_text()), pairs), indent=2))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        copied = False
+    if not copied:
+        shutil.rmtree(dst, ignore_errors=True)
+        try:
+            dst.parent.rmdir()
+        except OSError:
+            pass
+    return copied
 
 
 def add_worktree(root, spec, branch, notes, base=None):
@@ -261,8 +320,10 @@ def add_worktree(root, spec, branch, notes, base=None):
         raise WalleError("git worktree add failed: " + (r.stderr or r.stdout).strip().splitlines()[-1][:200])
     if copy_local_files(root, wt):
         notes.append("Copied the local settings.")
-    if is_xcode(wt):
-        notes.append(f"DerivedData: {set_derived_data(root, wt, spec['name']).replace(str(HOME), '~')}.")
+    if link_bundle(root, wt):
+        notes.append("Linked the gems in vendor/bundle.")
+    if copy_source_packages(root, wt):
+        notes.append("Copied the Swift packages.")
     return str(wt), session_label(name, spec["ticket"])
 
 
@@ -357,9 +418,10 @@ def cleanup_plan(folder, sessions):
         git(root, "fetch", "-q", "--prune", "origin", timeout=60)
     why = branch_merged(root, branch)
     caches = xcode_derived_data_in(wt)
-    own = walle_derived_data(root, name)
-    if own.is_dir() and own not in caches:
-        caches.append(own)
+    container = xcode_container(wt)
+    for own in ([xcode_folder(container)] if container else []) + [walle_derived_data(root, name)]:
+        if own.is_dir() and own not in caches:
+            caches.append(own)
     parts = ["folder"]
     if caches:
         parts.append(f"DerivedData {size(du(caches))}" + (f" ({len(caches)})" if len(caches) > 1 else ""))

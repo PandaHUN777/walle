@@ -335,18 +335,22 @@ and whatever
 .Pa .worktreeinclude
 lists.
 .Pp
-Fastlane projects often share one DerivedData folder.
-In a worktree with an
-.Pa .xcodeproj
-or
-.Pa .xcworkspace ,
-walle points
-.Ev SCAN_DERIVED_DATA_PATH ,
-.Ev GYM_DERIVED_DATA_PATH
-and
-.Ev WALLE_DERIVED_DATA
-at the worktree's own folder, through its
-.Pa .claude/settings.local.json .
+A git-ignored
+.Pa vendor/bundle
+is linked to the main checkout's, so
+.Ql bundle exec
+works without a
+.Ql bundle install .
+.Pp
+Xcode and
+.Ql xcodebuild
+give a worktree its own DerivedData folder, named after its path, and share
+the compilation and module caches with the main checkout; walle leaves that
+as it is.
+So that the first build doesn't fetch the Swift packages again, walle clones
+the main checkout's resolved packages
+.Pq Pa SourcePackages
+into the worktree's folder.
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
 .It Ev WALLE_BRANCH_TYPES

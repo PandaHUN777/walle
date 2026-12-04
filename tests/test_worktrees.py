@@ -112,14 +112,43 @@ def test_copies_local_settings_and_worktreeinclude_files(repo):
     assert "Copied the local settings." in notes
 
 
-def test_xcode_worktree_gets_its_own_derived_data(repo):
-    commit(repo, "App.xcodeproj/project.pbxproj")
+def test_xcode_folder_is_named_like_xcode_names_it():
+    # Checked against the folders Xcode 27 made for a workspace and for a package.
+    folder = worktrees.xcode_folder("/Users/me/Projects/app/App.xcworkspace")
+    assert folder == worktrees.derived_data_root() / "App-hbtoulklunukdoabpfeenpswzjcu"
+
+
+def test_xcode_worktree_gets_the_swift_packages_and_no_derived_data_settings(repo):
+    commit(repo, "App.xcworkspace/contents.xcworkspacedata")
     git(repo, "push", "-q")
-    wt, _, _ = create_worktree(str(repo), "ABC-3")
-    env = json.loads((repo / ".worktrees" / "ABC-3" / ".claude" / "settings.local.json").read_text())["env"]
-    expected = os.path.join(os.environ["WALLE_DERIVED_DATA_ROOT"], "walle-app-ABC-3")
-    assert env == {"SCAN_DERIVED_DATA_PATH": expected, "GYM_DERIVED_DATA_PATH": expected, "WALLE_DERIVED_DATA": expected}
+    packages = worktrees.xcode_folder(repo / "App.xcworkspace") / "SourcePackages"
+    (packages / "checkouts" / "lib").mkdir(parents=True)
+    (packages / "checkouts" / "lib" / "Package.swift").write_text("// lib")
+    (packages / "workspace-state.json").write_text(json.dumps({"object": {"artifacts": [
+        {"path": str(packages / "artifacts" / "x.xcframework")}, {"path": str(repo / "Local")}, {"path": "/elsewhere"}]}}))
+    wt, _, notes = create_worktree(str(repo), "ABC-3")
+    copied = worktrees.xcode_folder(repo / ".worktrees" / "ABC-3" / "App.xcworkspace") / "SourcePackages"
+    assert (copied / "checkouts" / "lib" / "Package.swift").read_text() == "// lib"
+    paths = [a["path"] for a in json.loads((copied / "workspace-state.json").read_text())["object"]["artifacts"]]
+    assert paths == [str(copied / "artifacts" / "x.xcframework"), str(repo / ".worktrees" / "ABC-3" / "Local"), "/elsewhere"]
+    assert "Copied the Swift packages." in notes
+    assert not (repo / ".worktrees" / "ABC-3" / ".claude" / "settings.local.json").exists()
     assert git(wt, "status", "--porcelain") == ""
+
+
+def test_links_ignored_gems_and_clean_leaves_them(repo):
+    commit(repo, ".gitignore", "vendor/bundle/\n")
+    git(repo, "push", "-q")
+    gems = repo / "vendor" / "bundle"
+    gems.mkdir(parents=True)
+    (gems / "gem.rb").write_text("gem")
+    wt, _, notes = create_worktree(str(repo), "ABC-4")
+    link = repo / ".worktrees" / "ABC-4" / "vendor" / "bundle"
+    assert link.is_symlink() and (link / "gem.rb").read_text() == "gem"
+    assert "Linked the gems in vendor/bundle." in notes
+    assert git(wt, "status", "--porcelain") == ""
+    do_cleanup(cleanup_plan(wt, []))
+    assert (gems / "gem.rb").read_text() == "gem"
 
 
 def test_needs_a_ticket_or_name(repo):
@@ -222,16 +251,20 @@ def test_clean_refuses_while_a_session_runs_there(repo):
 
 
 def test_clean_deletes_a_merged_branch_with_caches_and_sessions(repo, monkeypatch):
+    commit(repo, "App.xcodeproj/project.pbxproj")
+    git(repo, "push", "-q")
     wt, _, _ = create_worktree(str(repo), "ABC-6")
-    cache = worktrees.walle_derived_data(str(repo), "ABC-6")
+    cache = worktrees.xcode_folder(repo / ".worktrees" / "ABC-6" / "App.xcodeproj")
     cache.mkdir(parents=True)
+    old = worktrees.walle_derived_data(str(repo), "ABC-6")
+    old.mkdir(parents=True)
     trashed = []
     monkeypatch.setattr(worktrees, "move_to_trash", lambda todo: (trashed.extend(todo) or len(todo), []))
     other = session(repo)
     plan = cleanup_plan(wt, [session(wt), other])
-    assert plan["summary"] == "Remove ABC-6: folder, DerivedData 0B, 1 session(s) to the Trash, branch deleted (merged into origin/main)?"
+    assert plan["summary"] == "Remove ABC-6: folder, DerivedData 0B (2), 1 session(s) to the Trash, branch deleted (merged into origin/main)?"
     assert do_cleanup(plan) == "Removed ABC-6, its DerivedData, 1 session(s) to the Trash, branch feature/ABC-6 deleted."
-    assert not os.path.exists(wt) and not cache.exists()
+    assert not os.path.exists(wt) and not cache.exists() and not old.exists()
     assert [s["cwd"] for s in trashed] == [wt]
     assert git(repo, "branch", "--list", "feature/ABC-6") == ""
 
