@@ -16,7 +16,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
        3d  Refactor parser        │
                                   │
  ⎇ main  ↑1  ✎2                   │
- opus 5.5 · high · 42k ctx · ↻1   │
+ opus 5.5 high  42k ctx ↻1        │
 ──────────────────────────────────│
  enter open   n new               │
  t worktree   s shell             │

@@ -429,17 +429,17 @@ def tui():
             if cur["row"] == "session":
                 # What Claude is doing is left to the mark in the list and the window names.
                 usd = cur.get("costUSD") or 0
-                dot = (" · ", C["rule"], True)
+                near = (" ", C["rule"], True)
                 lead = []
                 if cur.get("model"):
                     lead.append((short_model(cur["model"]), C["soft"], False))
                 if cur.get("effort"):
-                    lead += [dot, ({"medium": "med"}.get(cur["effort"], cur["effort"]), C["muted"], False)]
+                    lead += [near, ({"medium": "med"}.get(cur["effort"], cur["effort"]), C["muted"], False)]
                 ctx = cur.get("context")
                 if ctx:
-                    lead += [dot, (f"{tokens(ctx)} ctx", C["costly"] if ctx >= 400_000 else C["cost"] if ctx >= 200_000 else C["muted"], False)]
+                    lead += [gap, (f"{tokens(ctx)} ctx", C["costly"] if ctx >= 400_000 else C["cost"] if ctx >= 200_000 else C["muted"], False)]
                 if cur.get("compactions"):
-                    lead += [dot, (f"↻{cur['compactions']}", C["muted"], False)]
+                    lead += [near, (f"↻{cur['compactions']}", C["muted"], False)]
                 if lead and lead[0][2]:
                     lead.pop(0)
                 extra = [(f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)] if usd else []
@@ -474,7 +474,7 @@ def tui():
                 g, _ = git_for(s["cwd"])
                 name = fit(s["title"], w - 8, selected)
                 stdscr.addnstr(y, 5, "⑂ ", 2, C["tag"])
-                stdscr.addnstr(y, 7, name, w - 8, C["chosen"] if selected else C["text"])
+                stdscr.addnstr(y, 7, name, w - 8, C["chosen"] if selected else C["text"] if s["count"] else C["muted"])
                 x, badges = 7 + len(name), []
                 if g:
                     dirty = sum(g[k] for k in ("conflicts", "staged", "modified", "deleted", "untracked"))
@@ -482,8 +482,6 @@ def tui():
                         badges.append((f"  ✎{dirty}", C["dirty"]))
                     if g["gone"]:
                         badges.append(("  gone", C["tag"]))
-                if not s["count"]:
-                    badges.append(("  no sessions", C["muted"]))
                 if g and g["branch"] and g["branch"] != name:
                     badges.append(("  " + g["branch"], C["muted"]))
                 for text, attr in badges:
@@ -516,7 +514,7 @@ def tui():
             labels = []
             if twins.get((s["project"], s["title"]), 0) > 1:
                 short = f"#{s['id'][:4]}"
-                labels = [f"  {short} · {s['messageCount']} msgs", f"  {short}"] if s["messageCount"] else [f"  (empty) {short}", f"  {short}"]
+                labels = [f"  {short}"] if s["messageCount"] else [f"  (empty) {short}", f"  {short}"]
             elif s["messageCount"] == 0:
                 labels = ["  (empty)"]
             # The session shown on the right has an orange title.
