@@ -434,7 +434,7 @@ def tui():
                 if cur.get("model"):
                     lead.append((short_model(cur["model"]), C["soft"], False))
                 if cur.get("effort"):
-                    lead += [dot, (cur["effort"], C["muted"], False)]
+                    lead += [dot, ({"medium": "med"}.get(cur["effort"], cur["effort"]), C["muted"], False)]
                 ctx = cur.get("context")
                 if ctx:
                     lead += [dot, (f"{tokens(ctx)} ctx", C["costly"] if ctx >= 400_000 else C["cost"] if ctx >= 200_000 else C["muted"], False)]
