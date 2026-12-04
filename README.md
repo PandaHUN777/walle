@@ -5,7 +5,7 @@
 A tmux workspace for [Claude Code](https://claude.com/claude-code): your sessions in a list on the left, Claude on the right. Start each ticket in its own git worktree, and remove it again in one step, caches included.
 
 ```
- Sessions  all · 4 · 1 needs you  │
+ Sessions 4                       │
                                   │ Claude Code
    my-app                         │
        2h  Fix login crash        │ > _

@@ -39,7 +39,7 @@ HELP = [
     ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions"),
     ("space", "mark; ⌫ deletes all marked"),
     ("e", "mark empty sessions"),
-    ("/", "search"),
+    ("/", "search as you type; ⏎ keeps it, esc clears it"),
     ("tab", "all / claude / cursor"),
     ("w", "open in a Terminal window"),
     ("r", "refresh now"),
@@ -156,7 +156,7 @@ def tui():
 
     locale.setlocale(locale.LC_ALL, "")
 
-    view = {"agent": None, "query": "", "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False}
+    view = {"agent": None, "query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False}
     palette = {}
     tmux_mode = in_tmux()
     prefix = prefix_label()
@@ -264,40 +264,12 @@ def tui():
         return state, cwd in git_busy and cwd not in git_cache
 
     def wait_key(stdscr):
-        """Read one key with no timeout, for questions and the search box."""
+        """Read one key with no timeout, for questions."""
         stdscr.timeout(-1)
         try:
             return stdscr.get_wch()
         finally:
             stdscr.timeout(1000 if tmux_mode else -1)
-
-    def prompt(stdscr, y, text):
-        """One-line input at row y; Esc cancels (None), ^U clears."""
-        curses.curs_set(1)
-        buf = ""
-        while True:
-            room = stdscr.getmaxyx()[1] - 1
-            shown = text + buf
-            if len(shown) >= room:
-                shown = "…" + shown[-(room - 2):]
-            stdscr.move(y, 0)
-            stdscr.clrtoeol()
-            stdscr.addnstr(y, 0, shown, room)
-            ch = wait_key(stdscr)
-            if ch == "\x15":
-                buf = ""
-                continue
-            if ch in ("\n", "\r"):
-                break
-            if ch == "\x1b":
-                buf = None
-                break
-            if ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
-                buf = buf[:-1]
-            elif isinstance(ch, str) and ch.isprintable():
-                buf += ch
-        curses.curs_set(0)
-        return buf
 
     def fit(text, room, selected):
         """The part of text that fits in room: a cut one ends in "…", a selected one scrolls through once."""
@@ -321,20 +293,30 @@ def tui():
         C = palette
         states = {s["ref"]: state_for(s) for s in items if s["row"] == "session"}
         view["spinning"] = "working" in states.values()
-        needs = sum(1 for x in states.values() if x in ("permission", "asking"))
         beside = view.get("beside")
         shown_ref = next((ref for ref, pane in view.get("pane_of", {}).items() if beside and pane == beside), None)
-        # Header
-        label = {None: "all", "claude": "claude", "cursor": "cursor"}[view["agent"]]
-        stdscr.addnstr(0, 1, "Sessions", w - 2, C["title"])
-        info = f"  {label} · {sum(1 for x in items if x['row'] == 'session')}"
-        if view["query"]:
-            info += f" · “{view['query']}”"
-        if view["marked"]:
-            info += f" · {len(view['marked'])} marked"
-        stdscr.addnstr(0, 9, info, max(0, w - 10), C["muted"])
-        if needs:
-            stdscr.addnstr(0, 9 + len(info), f" · {needs} need{'s' if needs == 1 else ''} you", max(0, w - 10 - len(info)), C["alert"])
+        # Header: the search line while typing; else the count and filter, with a kept search on the row below
+        count = sum(1 for x in items if x["row"] == "session")
+        cursor = None
+        if view["typing"] is not None:
+            stdscr.addnstr(0, 1, "/ ", 2, C["accent"])
+            room = max(1, w - 4 - len(str(count)) - 2)
+            typed = view["query"][-room:]
+            stdscr.addnstr(0, 3, typed, room, C["chosen"])
+            stdscr.addnstr(0, w - 1 - len(str(count)), str(count), len(str(count)), C["muted"])
+            cursor = (0, 3 + len(typed))
+        else:
+            stdscr.addnstr(0, 1, "Sessions", w - 2, C["title"])
+            info = f" {count}" + (f"  {view['agent']}" if view["agent"] else "")
+            stdscr.addnstr(0, 9, info, max(0, w - 10), C["muted"])
+            if view["query"]:
+                clear = [("esc", C["key"]), (" clear", C["label"])]
+                right = w - 1 - sum(len(t) for t, _ in clear)
+                stdscr.addnstr(1, 1, "/ ", 2, C["accent"])
+                stdscr.addnstr(1, 3, view["query"], max(0, right - 5), C["accent"])
+                for text, attr in clear:
+                    stdscr.addnstr(1, right, text, len(text), attr)
+                    right += len(text)
         cols = max(1, (w - 1) // 13)
         bar_rows = [BAR[i:i + cols] for i in range(0, len(BAR), cols)]
         bottom = h - len(bar_rows) - 1
@@ -457,7 +439,8 @@ def tui():
         for x in items:
             if x["row"] == "session":
                 twins[(x["project"], x["title"])] = twins.get((x["project"], x["title"]), 0) + 1
-        body_top, body_h = 2, max(1, bottom - 4 - len(details) - len(notes))
+        body_top = 3 if view["query"] and view["typing"] is None else 2
+        body_h = max(1, bottom - 2 - body_top - len(details) - len(notes))
         at = view["sel"]
         if at < view["top"]:
             view["top"] = max(0, at - 1 if at > 0 and items[at - 1]["row"] == "project" else at)
@@ -542,6 +525,11 @@ def tui():
                 stdscr.addnstr(bottom + n, x, key, 5, C["key"])
                 stdscr.addnstr(bottom + n, x + len(key) + 1, what, 12 - len(key) - 1, C["label"])
         stdscr.addnstr(h - 1, 0, "─" * (w - 1), w - 1, C["rule"])
+        if cursor:
+            curses.curs_set(1)
+            real.move(*cursor)
+        else:
+            curses.curs_set(0)
         stdscr.refresh()
         # Redraw soon while a git check runs or a session works, so the result and the spinner show without a key press.
         wait = 250 if git_busy or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1)
@@ -632,13 +620,33 @@ def tui():
             if view["help"]:
                 view["help"] = False
                 return
-            if ch == "?":
+            if view["typing"] is not None:
+                # Each key filters at once; ⏎ keeps the search, esc puts back the one from before.
+                if ch in ("\n", "\r", curses.KEY_ENTER):
+                    view["typing"] = None
+                elif ch == "\x1b":
+                    view["query"], view["typing"] = view["typing"], None
+                elif ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                    view["query"] = view["query"][:-1]
+                elif ch == "\x15":
+                    view["query"] = ""
+                elif ch in (curses.KEY_DOWN, curses.KEY_UP):
+                    view["sel"] = max(0, min(len(items) - 1, view["sel"] + (1 if ch == curses.KEY_DOWN else -1)))
+                elif isinstance(ch, str) and ch.isprintable():
+                    view["query"] += ch
+                else:
+                    return
+                view["sel"], view["top"] = (view["sel"], view["top"]) if ch in (curses.KEY_DOWN, curses.KEY_UP) else (0, 0)
+                return
+            if ch == "\x1b" and view["query"]:
+                view["query"], view["sel"], view["top"] = "", 0, 0
+            elif ch == "?":
                 view["help"] = True
             elif ch in ("q", "\x1b") and not tmux_mode:
                 view["done"] = ("quit", None)
                 return
             elif ch == "q":
-                view["msg"] = f"q is off in tmux · {prefix} [ hides the list"
+                view["msg"] = f"q is off in tmux; {prefix} [ hides the list"
             elif ch in (curses.KEY_DOWN, "j"):
                 view["sel"] = min(len(items) - 1, view["sel"] + 1)
             elif ch in (curses.KEY_UP, "k"):
@@ -770,10 +778,7 @@ def tui():
                 else:
                     view["msg"] = "Nothing trashed."
             elif ch == "/":
-                bar_h = -(-len(BAR) // max(1, (stdscr.getmaxyx()[1] - 1) // 13))
-                q = prompt(stdscr, h - bar_h - 2, " search: ")
-                if q is not None:
-                    view["query"], view["sel"], view["top"] = q, 0, 0
+                view["typing"] = view["query"]
             elif ch == "\t":
                 order = [None, "claude", "cursor"] if any(x["agent"] == "cursor" for x in view["all"]) else [None, "claude"]
                 view["agent"] = order[(order.index(view["agent"]) + 1) % len(order)] if view["agent"] in order else None
