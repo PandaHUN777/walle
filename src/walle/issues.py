@@ -1,0 +1,250 @@
+"""Issues to work on: your active Linear cycle and the GitHub issues of the repos walle knows, cached so the list
+shows them at once and offline."""
+
+import json
+import os
+import re
+import subprocess
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from .common import HOME, iso_ms
+from .worktrees import MINOR_WORDS
+
+CACHE = HOME / ".cache" / "walle" / "issues.json"
+LINEAR_KEY = "walle-linear"  # keychain item (service) holding a Linear personal API key
+REFRESH = 300
+TIMEOUT = 15
+LINEAR_QUERY = """{ viewer { assignedIssues(first: 100, filter: {cycle: {isActive: {eq: true}},
+  state: {type: {nin: ["completed", "canceled"]}}}) { nodes { identifier title url updatedAt state { name type }
+  labels { nodes { name } } team { key } cycle { number name endsAt } } } } }"""
+STAGES = {"started": 0, "unstarted": 1, "backlog": 2, "triage": 3}
+GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
+
+
+class SourceError(Exception):
+    pass
+
+
+def http_json(url, headers, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"User-Agent": "walle", **headers, **({"Content-Type": "application/json"} if data else {})}
+    with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=TIMEOUT) as r:
+        return json.loads(r.read())
+
+
+def plain(text):
+    """Text without emoji and other symbols: they take two cells in a terminal, which curses doesn't count."""
+    kept = "".join(c for c in text or "" if unicodedata.category(c) not in ("So", "Cf", "Cs", "Co")
+                   and not 0xFE00 <= ord(c) <= 0xFE0F and not 0x1F3FB <= ord(c) <= 0x1F3FF)
+    return " ".join(kept.split())
+
+
+def run(argv, **kw):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=10, **kw)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def keychain(service):
+    r = run(["security", "find-generic-password", "-s", service, "-w"])
+    return (r.stdout.strip() or None) if r and r.returncode == 0 else None
+
+
+# ---------- Linear ----------
+
+def linear_issues(key):
+    try:
+        d = http_json("https://api.linear.app/graphql", {"Authorization": key}, {"query": LINEAR_QUERY})
+    except urllib.error.HTTPError as e:
+        raise SourceError("the Linear key was refused" if e.code in (400, 401, 403) else f"Linear answered {e.code}")
+    if d.get("errors"):
+        raise SourceError("Linear: " + str(d["errors"][0].get("message", "error"))[:80])
+    out = []
+    for n in d["data"]["viewer"]["assignedIssues"]["nodes"]:
+        cycle, team = n.get("cycle") or {}, n["team"]["key"]
+        out.append({
+            "ref": f"linear:{n['identifier']}", "key": n["identifier"], "label": n["identifier"], "title": plain(n["title"]),
+            "url": n["url"], "status": n["state"]["name"], "stage": n["state"]["type"],
+            "labels": [x["name"] for x in n["labels"]["nodes"]], "updated": iso_ms(n["updatedAt"]), "team": team,
+            "group": f"linear:{team}:{cycle.get('number')}", "heading": team,
+            "note": f"Cycle {cycle.get('number')}", "cycle": plain(cycle.get("name")), "ends": iso_ms(cycle.get("endsAt")),
+        })
+    return sorted(out, key=lambda i: (i["group"], STAGES.get(i["stage"], 9), -(i["updated"] or 0)))
+
+
+def team_roots(roots):
+    """Linear team key -> the repo its worktrees go in, from `git config walle.linearTeam` in each repo."""
+    out = {}
+    for root in sorted(set(roots.values())):
+        r = run(["git", "-C", root, "config", "--get-all", "walle.linearTeam"])
+        for team in (r.stdout.split() if r and r.returncode == 0 else []):
+            out.setdefault(team.upper(), root)
+    return out
+
+
+def remember_team(team, root):
+    run(["git", "-C", root, "config", "--add", "walle.linearTeam", team])
+
+
+# ---------- GitHub ----------
+
+def github_repo(root):
+    r = run(["git", "-C", root, "remote", "get-url", "origin"])
+    m = GITHUB_REMOTE.search(r.stdout.strip()) if r and r.returncode == 0 else None
+    return (m.group(1), m.group(2)) if m else None
+
+
+def github_tokens(owner, name):
+    """Tokens to try for a repo: the credential git uses for it, then gh's. Neither ever prompts."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS": "true", "GCM_INTERACTIVE": "never"}
+    r = run(["git", "credential", "fill"], input=f"protocol=https\nhost=github.com\npath={owner}/{name}.git\n\n", env=env)
+    if r and r.returncode == 0:
+        token = next((line[9:] for line in r.stdout.splitlines() if line.startswith("password=")), "")
+        if token:
+            yield token
+    r = run(["gh", "auth", "token", "--hostname", "github.com"])
+    if r and r.returncode == 0 and r.stdout.strip():
+        yield r.stdout.strip()
+
+
+def github_issues(root):
+    """Open issues of root's GitHub repo: all of them when your account owns it, else those assigned to you.
+    None when it isn't on GitHub or there's no credential for it."""
+    repo = github_repo(root)
+    if not repo:
+        return None
+    owner, name = repo
+    refused = None
+    for token in github_tokens(owner, name):
+        h = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+        try:
+            login = http_json("https://api.github.com/user", h)["login"]
+            mine = "" if login.lower() == owner.lower() else f"&assignee={login}"
+            found = http_json(f"https://api.github.com/repos/{owner}/{name}/issues?state=open&per_page=100{mine}", h)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 404):
+                refused = e.code
+                continue
+            raise SourceError(f"GitHub answered {e.code}")
+        return sorted(({
+            "ref": f"github:{owner}/{name}#{i['number']}", "key": f"GH-{i['number']}", "label": f"#{i['number']}",
+            "number": i["number"], "title": plain(i["title"]), "url": i["html_url"], "status": "open", "stage": "unstarted",
+            "labels": [x["name"] for x in i.get("labels", [])], "updated": iso_ms(i["updated_at"]),
+            "group": f"github:{root}", "heading": os.path.basename(root), "note": "GitHub", "root": root,
+        } for i in found if "pull_request" not in i), key=lambda i: i["number"])
+    if refused:
+        raise SourceError(f"GitHub refused the credentials ({refused})")
+    return None
+
+
+# ---------- cache ----------
+
+def load_cache():
+    try:
+        data = json.loads(CACHE.read_text())
+        return data if isinstance(data.get("sources"), dict) else {"sources": {}}
+    except (OSError, ValueError):
+        return {"sources": {}}
+
+
+def save_cache(cache):
+    try:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE.with_suffix(".tmp")
+        # Ticket titles are private: only you may read them.
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(cache, f)
+        tmp.replace(CACHE)
+    except OSError:
+        pass
+
+
+def attempt(fetch, before):
+    """A source's fresh items, or on an error the ones from before with why."""
+    try:
+        items = fetch()
+    except SourceError as e:
+        error = str(e)
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+        error = "offline"
+    else:
+        return None if items is None else {"items": items, "at": int(time.time() * 1000), "error": None}
+    return {**(before or {"items": [], "at": None}), "error": error}
+
+
+def refresh(roots, cache):
+    """Fetch every source again; roots is project -> repo folder. Returns the new cache, saved."""
+    old, sources = cache.get("sources", {}), {}
+    key = keychain(LINEAR_KEY)
+    if key:
+        got = attempt(lambda: linear_issues(key), old.get("linear"))
+        if got:
+            sources["linear"] = got
+    for root in sorted(set(roots.values())):
+        got = attempt(lambda: github_issues(root), old.get(f"github:{root}"))
+        if got:
+            sources[f"github:{root}"] = got
+    cache = {"sources": sources}
+    save_cache(cache)
+    return cache
+
+
+def rows(cache, query=""):
+    """The Issues tab: a heading per Linear cycle and GitHub repo, then its issues; a source that failed keeps its
+    heading even when empty, so the error shows."""
+    q, out = query.lower(), []
+    order = sorted(cache.get("sources", {}).items(), key=lambda kv: (kv[0] != "linear", kv[0]))
+    for sid, src in order:
+        groups = {}
+        for i in src.get("items", []):
+            text = " ".join([i["key"], i["label"], i["title"], i["status"], i["heading"], *i["labels"]]).lower()
+            if not q or q in text:
+                groups.setdefault(i["group"], []).append(i)
+        if not groups and src.get("error") and not q:
+            groups[sid] = []
+        for gid, items in groups.items():
+            first = items[0] if items else {"heading": os.path.basename(sid.split(":", 1)[-1]), "note": "Linear" if sid == "linear" else "GitHub"}
+            out.append({"row": "heading", "ref": f"group:{gid}", "title": first["heading"], "note": first["note"],
+                        "cycle": first.get("cycle"), "ends": first.get("ends"), "error": src.get("error"),
+                        "at": src.get("at"), "count": len(items)})
+            out += [{**i, "row": "issue"} for i in items]
+    return out
+
+
+def worktree_of(issue, root):
+    folder = Path(root) / ".worktrees" / issue["key"] if root else None
+    return str(folder) if folder and folder.is_dir() else None
+
+
+def branch_type(issue, types):
+    """bugfix for an issue labelled as a bug, when that type is offered; else the default type."""
+    if any("bug" in x.lower() for x in issue["labels"]) and "bugfix" in types:
+        return "bugfix"
+    return types[0]
+
+
+def worktree_name(issue):
+    """What goes into the new-worktree form: the key, then the first words of the title."""
+    words, kept = re.sub(r"[^A-Za-z0-9 _-]", " ", issue["title"]).split(), []
+    for w in words:
+        if len(" ".join(kept + [w])) > 40:
+            break
+        kept.append(w)
+    while len(kept) > 1 and kept[-1].lower() in MINOR_WORDS:
+        kept.pop()
+    return " ".join([issue["key"]] + kept)
+
+
+def until(ms):
+    s = (ms or 0) / 1000 - time.time()
+    if s <= 0:
+        return "ended"
+    for unit, n in (("d", 86400), ("h", 3600)):
+        if s >= n:
+            return f"ends in {int(s // n)}{unit}"
+    return "ends today"

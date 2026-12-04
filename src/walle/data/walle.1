@@ -36,6 +36,9 @@
 .Op Fl -project Ar text
 .Op Fl -yes
 .Nm
+.Cm issues
+.Op Fl -json
+.Nm
 .Cm sessions | sidebar | stop | help
 .Sh DESCRIPTION
 .Nm
@@ -89,6 +92,12 @@ for a session in a subfolder, or when the folder is gone.
 Claude's background sessions are listed too; a background one opens with
 .Ql claude attach .
 Deleted sessions go to the macOS Trash, so Finder can bring them back.
+.Pp
+.Sq tab
+switches the list to your issues: the Linear cycle you're in and the GitHub
+issues of the repos walle knows, each a key away from a worktree with Claude in
+it; see
+.Sx ISSUES .
 .Sh COMMANDS
 .Bl -tag -width Ds
 .It Nm
@@ -139,6 +148,11 @@ or the
 ones, without a single prompt;
 .Fl -yes
 trashes them.
+.It Cm issues
+Fetch and print the issues the Issues tab shows, as described in
+.Sx ISSUES ;
+.Fl -json
+prints every source with its issues, when it was fetched and its error.
 .It Cm sessions
 The sessions list on its own, in this terminal.
 .It Cm sidebar
@@ -191,8 +205,26 @@ clears it
 open in a Terminal window
 .It r
 refresh now
+.It tab
+the Issues tab
 .It ?
 every key
+.El
+.Ss \&In the Issues tab
+.Bl -tag -width "space" -compact
+.It ⏎ o
+the issue's worktree, or a new one; see
+.Sx ISSUES
+.It n
+Claude in the issue's repo, without a worktree, asked to read the issue
+.It b
+open the issue in the browser
+.It /
+search keys, titles, statuses and labels
+.It r
+fetch the issues again now
+.It tab
+back to the sessions
 .El
 .Ss \&In the workspace
 The prefix is
@@ -362,6 +394,65 @@ the compilation and module caches with the main checkout; walle leaves that
 as it is, and
 .Cm clean
 removes the worktree's folder.
+.Sh ISSUES
+The Issues tab lists, under a heading for each:
+.Bl -bullet
+.It
+Linear: the issues assigned to you in your team's active cycle, those being
+worked on first, without done or canceled ones.
+The heading shows the cycle and when it ends.
+walle reads a personal API key from the macOS keychain; create one in
+Linear under Settings, Account, Security & access, and store it with
+.Dl security add-generic-password -U -s walle-linear -a \(dq$USER\(dq -w
+which asks for it, so it lands in no shell history or dotfile.
+Without the key there is no Linear heading.
+.It
+GitHub: the open issues of each repo walle knows (one with sessions) whose
+.Ql origin
+is on GitHub: all of them when your account owns the repo, else only those
+assigned to you.
+walle uses the credential git uses for that remote
+.Pq Ql git credential fill ,
+else
+.Ql gh auth token ,
+never asking.
+Without either, the repo gets no heading; when GitHub refuses both, its heading
+says so.
+.El
+.Pp
+.Sq ⑂
+before an issue means
+.Pa .worktrees/ Ns Ar key
+exists in its repo, like
+.Pa .worktrees/APP-123
+or
+.Pa .worktrees/GH-12 ;
+the marks of a session running there show too.
+Below the list are the issue's status, labels and last update, and where its
+work goes.
+.Pp
+⏎ on an issue opens that worktree's session, or a new Claude there.
+Without a worktree it opens the form of
+.Sx WORKTREES ,
+filled in: the key and the first words of the title, the type
+.Ql bugfix
+for an issue labelled as a bug, and a first message asking Claude to read the
+issue (the ticket for Linear, its URL for GitHub;
+.Ev WALLE_TICKET_PROMPT
+applies).
+A GitHub issue's repo is known; for a Linear team walle asks once which repo
+its issues go in and remembers it with
+.Ql git config walle.linearTeam APP
+in that repo;
+.Ql git config --unset walle.linearTeam
+there forgets it.
+.Pp
+The list shows the issues from the last fetch at once, then fetches them again
+in the background every 5 minutes and on
+.Sq r .
+When a fetch fails, offline for example, the issues from before stay, and the
+heading says why.
+walle only reads: it changes nothing in Linear or GitHub.
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
 .It Ev WALLE_BRANCH_TYPES
@@ -416,6 +507,8 @@ Your own tmux settings, read last; a different prefix too
 which the hints then show.
 .It Pa .worktreeinclude
 Gitignored files to copy into a new worktree, one per line.
+.It Pa ~/.cache/walle/issues.json
+The issues from the last fetch, readable only by you; deleting it is safe.
 .El
 .Sh NOTES
 .Bl -bullet

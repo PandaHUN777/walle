@@ -147,14 +147,14 @@ def session_label(branch, ticket=None):
     return title or branch
 
 
-def ticket_prompt(ticket, root=None):
+def ticket_prompt(ticket, root=None, number=None):
     """Claude's first message in a new ticket worktree: git config walle.ticketPrompt, else $WALLE_TICKET_PROMPT
-    ("" turns it off), else the default. {ticket} is ABC-123, {number} only its 123."""
+    ("" turns it off), else the default. {ticket} is ABC-123 (or an issue's URL), {number} only its 123."""
     config = git(root, "config", "--get", "walle.ticketPrompt", timeout=10) if root else None
     text = config.stdout.rstrip("\n") if config and config.returncode == 0 else os.environ.get("WALLE_TICKET_PROMPT", TICKET_PROMPT)
     if not ticket or not text.strip():
         return None
-    return text.replace("{ticket}", ticket).replace("{number}", ticket.rsplit("-", 1)[-1])
+    return text.replace("{ticket}", ticket).replace("{number}", str(number or ticket.rsplit("-", 1)[-1]))
 
 
 def add_exclude(root, line):

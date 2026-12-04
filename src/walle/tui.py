@@ -1,9 +1,11 @@
-"""The sessions list."""
+"""The sessions list, and the Issues tab beside it."""
 
 import json
 import os
+import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -12,8 +14,12 @@ from .sessions import (
     SPINNER, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
     session_state, tree
 )
+from .issues import (
+    REFRESH as ISSUES_REFRESH, branch_type, load_cache, refresh as refresh_issues, remember_team, rows as issue_rows,
+    team_roots, until, worktree_name, worktree_of
+)
 from .theme import DATA, detect
-from .worktrees import cleanup_plan, do_cleanup, git_state, repo_root
+from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, repo_root, ticket_prompt
 from .workspace import (
     close_session, find_pane, in_tmux, open_popup, pane_scan, popup_ok, prefix_label, sync_window_names, tmux,
     tmux_open, tmux_panes
@@ -28,7 +34,10 @@ MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long sele
 
 
 BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x", "close"), ("del", "delete"),
-       ("/", "search"), ("space", "mark"), ("?", "more")]
+       ("/", "search"), ("space", "mark"), ("tab", "issues"), ("?", "more")]
+ISSUE_BAR = [("enter", "start"), ("n", "in repo"), ("b", "browser"), ("/", "search"), ("r", "refresh"),
+             ("tab", "sessions"), ("?", "more")]
+NAV = ("j", "k", "g", "G", "/", "?", "q", "\x1b", "\t")
 HELP = [
     ("↑ ↓  j k", "move"),
     ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
@@ -42,6 +51,12 @@ HELP = [
     ("/", "search as you type; ⏎ keeps it, esc clears it"),
     ("w", "open in a Terminal window"),
     ("r", "refresh now"),
+    ("tab", "switch between sessions and issues"),
+    ("", ""),
+    ("issue ⏎", "its worktree; else the new-worktree form, filled in from the issue"),
+    ("issue n", "Claude in its repo, no worktree"),
+    ("issue b", "open it in the browser"),
+    ("⑂", "a worktree named after the issue exists"),
     ("", ""),
     ("✻", "working"),
     ("!", "needs your OK or an answer"),
@@ -96,6 +111,11 @@ def short_model(model):
     """'claude-opus-5-5' -> 'opus 5.5', 'claude-sonnet-4-5-20250929[1m]' -> 'sonnet 4.5'."""
     name, *version = [p for p in model.split("[")[0].removeprefix("claude-").split("-") if not (p.isdigit() and len(p) == 8)]
     return f"{name} {'.'.join(version)}".strip()
+
+
+def ago(ms):
+    when = age(ms)
+    return "updated now" if when == "now" else f"updated {when} ago"
 
 
 def tokens(n):
@@ -155,7 +175,8 @@ def tui():
 
     locale.setlocale(locale.LC_ALL, "")
 
-    view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False}
+    view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False,
+            "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "fetching": False, "issues_due": 0}
     palette = {}
     tmux_mode = in_tmux()
     prefix = prefix_label()
@@ -184,6 +205,35 @@ def tui():
         view["all"] = sessions
         view["roots"] = project_roots(sessions)
         view["worktrees"] = listed_worktrees(view["roots"])
+        fetch_issues()
+
+    def fetch_issues(force=False):
+        """Fetch the issues in the background; the list shows the cached ones meanwhile."""
+        if view["fetching"] or (not force and time.time() < view["issues_due"]):
+            return
+        view["fetching"], roots = True, dict(view.get("roots", {}))
+
+        def work():
+            try:
+                view["issues"] = refresh_issues(roots, view["issues"])
+                view["teams"] = team_roots(roots)
+                if force:
+                    errors = [s["error"] for s in view["issues"]["sources"].values() if s.get("error")]
+                    view["msg"] = "Issues: " + errors[0] if errors else "Issues refreshed."
+            except Exception:
+                log_error()
+            finally:
+                view["issues_due"], view["fetching"] = time.time() + ISSUES_REFRESH, False
+        threading.Thread(target=work, daemon=True).start()
+
+    def issue_root(i):
+        return i.get("root") or view["teams"].get((i.get("team") or "").upper())
+
+    def issue_session(i):
+        """The issue's worktree folder, and the session to open there: a running one, else the latest."""
+        folder = worktree_of(i, issue_root(i))
+        mine = [s for s in view["all"] if folder and s.get("worktreePath") == folder]
+        return folder, next((s for s in mine if s["isLive"]), mine[0] if mine else None)
 
     def scan():
         """Read the panes' hook states, noting when each was first seen; True when the panes themselves changed."""
@@ -238,6 +288,8 @@ def tui():
         return session_state(s, hook, since, view.get("checked", 0))
 
     def shown():
+        if view["tab"] == "issues":
+            return issue_rows(view["issues"], view["query"])
         q = view["query"].lower()
         sessions = [s for s in view["all"]
                     if (not q or q in " ".join(str(s.get(k) or "") for k in ("title", "project", "cwd", "branch", "firstPrompt")).lower())]
@@ -284,6 +336,27 @@ def tui():
                 return text[start:start + room]
         return text[:room - 1] + "…"
 
+    def issue_details(cur, C, flow, spread):
+        """Below the Issues tab: an issue's status, labels, age and where its work goes; a heading's freshness."""
+        gap = ("  ", C["rule"], True)
+        if cur["row"] == "heading":
+            lead = [(cur["note"], C["soft"], False)] + ([gap, (cur["cycle"], C["muted"], False)] if cur.get("cycle") else [])
+            when = [("checking…", C["muted"], False)] if view["fetching"] else (
+                [(ago(cur["at"]) if cur.get("at") else "never fetched", C["muted"], False)])
+            error = [(cur["error"], C["error"], False)] if cur.get("error") else []
+            return flow(lead, 2) + spread(error, when)
+        lead = [(cur["status"], C["soft"], False)]
+        for label in cur["labels"][:4]:
+            lead += [gap, (label, C["muted"], False)]
+        root, (folder, _) = issue_root(cur), issue_session(cur)
+        if folder:
+            where = [("⑂ ", C["tag"], False), (f".worktrees/{cur['key']}", C["text"], False)]
+        elif root:
+            where = [("new worktree in ", C["muted"], False), (os.path.basename(root), C["text"], False)]
+        else:
+            where = [("no repo yet; ⏎ asks which", C["muted"], False)]
+        return flow(where, 2) + spread(lead, [(ago(cur["updated"]), C["muted"], False)] if cur.get("updated") else [])
+
     def draw(real, items):
         real.erase()
         stdscr = SafeScreen(real)
@@ -293,8 +366,9 @@ def tui():
         view["spinning"] = "working" in states.values()
         beside = view.get("beside")
         shown_ref = next((ref for ref, pane in view.get("pane_of", {}).items() if beside and pane == beside), None)
-        # Header: the search line while typing; else the count, with a kept search on the row below
-        count = sum(1 for x in items if x["row"] == "session")
+        # Header: the search line while typing; else the tabs with their counts, and a kept search on the row below
+        issues_tab = view["tab"] == "issues"
+        count = sum(1 for x in items if x["row"] in ("session", "issue"))
         cursor = None
         if view["typing"] is not None:
             stdscr.addnstr(0, 1, "/ ", 2, C["accent"])
@@ -304,8 +378,13 @@ def tui():
             stdscr.addnstr(0, w - 1 - len(str(count)), str(count), len(str(count)), C["muted"])
             cursor = (0, 3 + len(typed))
         else:
-            stdscr.addnstr(0, 1, "Sessions", w - 2, C["title"])
-            stdscr.addnstr(0, 9, f" {count}", max(0, w - 10), C["muted"])
+            total = sum(len(s.get("items", [])) for s in view["issues"]["sources"].values())
+            x = 1
+            for name, n, active in (("Sessions", len(view["all"]) if issues_tab else count, not issues_tab),
+                                    ("Issues", count if issues_tab else total, issues_tab)):
+                stdscr.addnstr(0, x, name, max(0, w - 1 - x), C["title"] if active else C["muted"])
+                stdscr.addnstr(0, x + len(name), f" {n}", max(0, w - 1 - x - len(name)), C["muted"])
+                x += len(name) + len(str(n)) + 4
             if view["query"]:
                 clear = [("esc", C["key"]), (" clear", C["label"])]
                 right = w - 1 - sum(len(t) for t, _ in clear)
@@ -315,7 +394,8 @@ def tui():
                     stdscr.addnstr(1, right, text, len(text), attr)
                     right += len(text)
         cols = max(1, (w - 1) // 13)
-        bar_rows = [BAR[i:i + cols] for i in range(0, len(BAR), cols)]
+        bar = ISSUE_BAR if issues_tab else BAR
+        bar_rows = [bar[i:i + cols] for i in range(0, len(bar), cols)]
         bottom = h - len(bar_rows) - 1
         if view["help"]:
             import textwrap
@@ -382,7 +462,9 @@ def tui():
         if view.get("marquee", (None,))[0] != (cur and cur["ref"]):
             view["marquee"] = (cur and cur["ref"], time.time())
         view["wake"] = float("inf")
-        if cur:
+        if cur and issues_tab:
+            details += issue_details(cur, C, flow, spread)
+        elif cur:
             g, checking = git_for(cur["cwd"])
             gap = ("  ", C["rule"], True)
             branch, changes = [], []
@@ -440,13 +522,52 @@ def tui():
         body_h = max(1, bottom - 2 - body_top - len(details) - len(notes))
         at = view["sel"]
         if at < view["top"]:
-            view["top"] = max(0, at - 1 if at > 0 and items[at - 1]["row"] == "project" else at)
+            view["top"] = max(0, at - 1 if at > 0 and items[at - 1]["row"] in ("project", "heading") else at)
         elif at >= view["top"] + body_h:
             view["top"] = at - body_h + 1
-        for row, s in enumerate(items[view["top"]:view["top"] + body_h]):
+        widths = {}
+        for x in items:
+            if x["row"] == "issue":
+                widths[x["group"]] = max(widths.get(x["group"], 0), len(x["label"]))
+        picking = view.get("picking")
+        if picking:
+            team = picking["issue"].get("team")
+            stdscr.addnstr(body_top, 3, f"Which repo do {team} issues go in?", w - 4, C["project"])
+            for n, (project, root) in enumerate(picking["choices"][:max(0, body_h - 2)]):
+                chosen = n == picking["i"]
+                stdscr.addnstr(body_top + 1 + n, 1, "❯" if chosen else " ", 1, C["selection"])
+                stdscr.addnstr(body_top + 1 + n, 3, project, w - 4, C["selected"] if chosen else C["text"])
+            stdscr.addnstr(body_top + body_h - 1, 3, "⏎ remembers it for the team  esc cancels", w - 4, C["muted"])
+        for row, s in enumerate([] if picking else items[view["top"]:view["top"] + body_h]):
             y = body_top + row
             selected = view["top"] + row == view["sel"]
             stdscr.addnstr(y, 1, "❯" if selected else " ", 1, C["accent"])
+            if s["row"] == "heading":
+                title = fit(s["title"], w - 4, selected)
+                stdscr.addnstr(y, 3, title, w - 4, C["project"])
+                x = 3 + len(title)
+                for text, attr in ((f"  {s['note']}", C["muted"]), (f"  {until(s['ends'])}" if s.get("ends") else "", C["muted"]),
+                                   (f"  {s['error']}" if s.get("error") else "", C["error"])):
+                    if text and x + len(text) <= w - 1:
+                        stdscr.addnstr(y, x, text, len(text), attr)
+                        x += len(text)
+                continue
+            if s["row"] == "issue":
+                folder, sess = issue_session(s)
+                state = state_for(sess) if sess else None
+                if state == "working":
+                    stdscr.addnstr(y, 3, SPINNER[int(time.time() * 4) % len(SPINNER)], 1, C["accent"])
+                    view["spinning"] = True
+                elif state in ("permission", "asking"):
+                    stdscr.addnstr(y, 3, "!", 1, C["badge"])
+                elif sess and sess["isLive"]:
+                    stdscr.addnstr(y, 3, "●", 1, C["muted"])
+                if folder:
+                    stdscr.addnstr(y, 5, "⑂", 1, C["tag"])
+                stdscr.addnstr(y, 7, s["label"], w - 8, C["muted"])
+                x = 7 + widths[s["group"]] + 2
+                stdscr.addnstr(y, x, fit(s["title"], w - x - 1, selected), w - x - 1, C["chosen"] if selected else C["text"])
+                continue
             if s["row"] == "project":
                 stdscr.addnstr(y, 3, fit(s["title"], w - 4, selected), w - 4, C["project"])
                 continue
@@ -503,8 +624,14 @@ def tui():
             extra = next((l for l in labels if len(l) <= left), "")
             if extra:
                 stdscr.addnstr(y, x2, extra, len(extra), C["muted"])
-        if not items:
-            stdscr.addnstr(body_top, 2, "No sessions." if not view["query"] else "Nothing matches the search.", w - 3, C["muted"])
+        if not items and not picking:
+            if view["query"]:
+                empty = "Nothing matches the search."
+            elif issues_tab:
+                empty = "Looking for issues…" if view["fetching"] else "No issues. Setting up Linear and GitHub: walle help"
+            else:
+                empty = "No sessions."
+            stdscr.addnstr(body_top, 2, empty, w - 3, C["muted"])
         for n, row in enumerate(details):
             x = 1
             for text, attr in row:
@@ -526,7 +653,7 @@ def tui():
             curses.curs_set(0)
         stdscr.refresh()
         # Redraw soon while a git check runs or a session works, so the result and the spinner show without a key press.
-        wait = 250 if git_busy or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1)
+        wait = 250 if git_busy or view["fetching"] or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1)
         if view["wake"] < float("inf"):
             soon = max(30, int(view["wake"] * 1000) + 1)
             wait = soon if wait < 0 else min(wait, soon)
@@ -582,6 +709,104 @@ def tui():
         elif proc.returncode:
             view["msg"] = "The worktree popup couldn't open: " + proc.stderr.read().strip()[:150]
 
+    def open_form(stdscr, root, preset=None):
+        """The new-worktree form: a popup in tmux, else over the list; Claude starts in the worktree it makes."""
+        if tmux_mode and popup_ok():
+            if view.get("popup"):
+                view["msg"] = "The worktree popup is already open."
+                return
+            fd, path = tempfile.mkstemp(prefix="walle-worktree-", suffix=".json")
+            os.close(fd)
+            view["popup"] = (open_popup(root, path, preset), path)
+            return
+        from .popup import worktree_form
+        made = worktree_form(stdscr, root, palette, preset)
+        if not made:
+            return
+        if not tmux_mode:
+            view["done"] = ("start", made)
+            return
+        view["msg"] = (tmux_open(None, new=True, cwd=made["cwd"], label=made["label"], prompt=made["prompt"])
+                       or " ".join([f"Started “{made['label']}”."] + made["notes"]))
+        load()
+        view["selref"], view["due"] = f"worktree:{made['cwd']}", time.time() + 2.5
+
+    def start_claude_in(cwd, label, prompt):
+        if not tmux_mode:
+            view["done"] = ("start", {"cwd": cwd, "label": label, "prompt": prompt})
+            return
+        view["msg"] = tmux_open(None, new=True, cwd=cwd, label=label, prompt=prompt) or f"Started “{label}”."
+        load()
+        view["due"] = time.time() + 2.5
+
+    def start_issue(stdscr, issue, here=False):
+        """⏎ on an issue: its worktree, else the form filled in from it; n: Claude in its repo. A Linear team's repo
+        is asked for once."""
+        root = issue_root(issue)
+        if not root:
+            seen = list(dict.fromkeys(s["project"] for s in view["all"]))
+            choices = sorted(view.get("roots", {}).items(), key=lambda pr: seen.index(pr[0]) if pr[0] in seen else len(seen))
+            if not choices:
+                view["msg"] = "walle knows no repo yet; start a session in one first."
+                return
+            view["picking"] = {"issue": issue, "here": here, "choices": choices, "i": 0}
+            return
+        if not os.path.isdir(root):
+            view["msg"] = f"{root} is gone."
+            return
+        label = f"{issue['key']}: " + " ".join(re.sub(r"[^\w\s.,:()'/-]", "", issue["title"]).split())
+        prompt = ticket_prompt(issue["url"], root, issue["number"]) if issue.get("number") else ticket_prompt(issue["key"], root)
+        if here:
+            return start_claude_in(root, label, prompt)
+        folder, sess = issue_session(issue)
+        if folder and sess:
+            if not tmux_mode:
+                view["done"] = ("resume", sess)
+                return
+            view["msg"] = tmux_open(sess) or ""
+            load()
+        elif folder:
+            start_claude_in(folder, label, None)
+        else:
+            open_form(stdscr, root, {"name": worktree_name(issue), "type": branch_type(issue, branch_types(root)), "prompt": prompt})
+
+    def issue_key(stdscr, ch, cur):
+        """A key on the Issues tab other than moving and searching."""
+        if ch == "r":
+            view["msg"] = "Looking for issues…"
+            fetch_issues(force=True)
+        elif ch in ("\n", "\r", curses.KEY_ENTER, "o", "n", "b"):
+            if not cur or cur["row"] != "issue":
+                view["msg"] = "Pick an issue."
+            elif ch == "b":
+                subprocess.run(["open", cur["url"]])
+                view["msg"] = f"Opened {cur['label']} in the browser."
+            else:
+                start_issue(stdscr, cur, here=ch == "n")
+        elif ch in ("t", "s", "x", "w", "e", " ", curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b"):
+            view["msg"] = "That key works on sessions; tab switches."
+
+    def pick_key(stdscr, ch):
+        p = view["picking"]
+        if ch in (curses.KEY_DOWN, "j"):
+            p["i"] = min(len(p["choices"]) - 1, p["i"] + 1)
+        elif ch in (curses.KEY_UP, "k"):
+            p["i"] = max(0, p["i"] - 1)
+        elif ch == "\x1b":
+            view.pop("picking")
+            view["msg"] = "Not started."
+        elif ch in ("\n", "\r", curses.KEY_ENTER):
+            view.pop("picking")
+            team, root = p["issue"]["team"], p["choices"][p["i"]][1]
+            remember_team(team, root)
+            view["teams"][team.upper()] = root
+            start_issue(stdscr, p["issue"], p["here"])
+
+    def switch_tab():
+        view["selrefs"][view["tab"]] = view.get("selref")
+        view["tab"] = "issues" if view["tab"] == "sessions" else "sessions"
+        view["selref"], view["sel"], view["top"], view["query"] = view["selrefs"].get(view["tab"]), 0, 0, ""
+
     def step(stdscr):
         if True:
             check_popup()
@@ -614,6 +839,8 @@ def tui():
             if view["help"]:
                 view["help"] = False
                 return
+            if view.get("picking"):
+                return pick_key(stdscr, ch)
             if view["typing"] is not None:
                 # Each key filters at once; ⏎ keeps the search, esc puts back the one from before.
                 if ch in ("\n", "\r", curses.KEY_ENTER):
@@ -632,6 +859,10 @@ def tui():
                     return
                 view["sel"], view["top"] = (view["sel"], view["top"]) if ch in (curses.KEY_DOWN, curses.KEY_UP) else (0, 0)
                 return
+            if ch == "\t":
+                return switch_tab()
+            if view["tab"] == "issues" and not (ch in NAV or isinstance(ch, int) and ch not in (curses.KEY_ENTER, curses.KEY_BACKSPACE, curses.KEY_DC)):
+                return issue_key(stdscr, ch, cur)
             if ch == "\x1b" and view["query"]:
                 view["query"], view["sel"], view["top"] = "", 0, 0
             elif ch == "?":
@@ -671,25 +902,7 @@ def tui():
                 if not root:
                     view["msg"] = f"{cur['project']} isn't a git repo; n starts Claude there."
                     return
-                if tmux_mode and popup_ok():
-                    if view.get("popup"):
-                        view["msg"] = "The worktree popup is already open."
-                        return
-                    fd, path = tempfile.mkstemp(prefix="walle-worktree-", suffix=".json")
-                    os.close(fd)
-                    view["popup"] = (open_popup(root, path), path)
-                    return
-                from .popup import worktree_form
-                made = worktree_form(stdscr, root, palette)
-                if not made:
-                    return
-                if not tmux_mode:
-                    view["done"] = ("start", made)
-                    return
-                view["msg"] = (tmux_open(None, new=True, cwd=made["cwd"], label=made["label"], prompt=made["prompt"])
-                               or " ".join([f"Started “{made['label']}”."] + made["notes"]))
-                load()
-                view["selref"], view["due"] = f"worktree:{made['cwd']}", time.time() + 2.5
+                open_form(stdscr, root)
             elif ch == "x" and cur:
                 if cur["row"] != "session":
                     view["msg"] = "x closes a session; pick one."

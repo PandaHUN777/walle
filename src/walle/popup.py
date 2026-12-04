@@ -76,7 +76,8 @@ class Field:
 
 
 class Form:
-    def __init__(self, scr, root, palette, framed):
+    def __init__(self, scr, root, palette, framed, preset=None):
+        """preset fills the form for an issue: {"name", "type", "prompt"}."""
         self.scr, self.root, self.C, self.framed = SafeScreen(scr), root, palette, framed
         self.types = branch_types(root)
         self.name = Field(ticket_upper)
@@ -88,6 +89,11 @@ class Form:
         self.seen_fetch = self.fetch
         if self.fetch:
             threading.Thread(target=self.fetch_origin, daemon=True).start()
+        self.preset = preset
+        if preset:
+            self.name.set(preset["name"])
+            self.preview()
+            self.type_i = self.types.index(preset["type"]) if preset.get("type") in self.types else 0
 
     def fetch_origin(self):
         ok = fetch_origin(self.root)
@@ -162,7 +168,8 @@ class Form:
                 self.error = out["error"]
                 return
             folder, label = out["made"]
-            self.result = {"cwd": folder, "label": label, "prompt": ticket_prompt(spec["ticket"], self.root), "notes": out["notes"]}
+            prompt = self.preset["prompt"] if self.preset else ticket_prompt(spec["ticket"], self.root)
+            self.result = {"cwd": folder, "label": label, "prompt": prompt, "notes": out["notes"]}
 
         thread = threading.Thread(target=work, daemon=True)
         thread.start()
@@ -244,7 +251,7 @@ class Form:
             return [(self.on, C["selection"])]
         checking = [("  checking origin…", C["muted"])] if self.fetch == "running" else []
         if not self.found:
-            return [(f"{self.types[0]}/{spec['branch']}", C["selection"]), ("  new", C["success"])] + checking
+            return [(f"{self.types[self.type_i]}/{spec['branch']}", C["selection"]), ("  new", C["success"])] + checking
         if len(self.found) > 1:
             return [(f"{len(self.found)} branches have it, ⏎ to pick", C["text"])]
         b = self.found[0]
@@ -371,12 +378,12 @@ class Form:
             curses.curs_set(0)
 
 
-def worktree_form(stdscr, root, palette):
+def worktree_form(stdscr, root, palette, preset=None):
     """The form over the list's own screen; returns {"cwd", "label", "prompt", "notes"} or None."""
-    return Form(stdscr, root, palette, framed=True).run()
+    return Form(stdscr, root, palette, framed=True, preset=preset).run()
 
 
-def popup_main(root, pane, result):
+def popup_main(root, pane, result, preset=None):
     """`walle _worktree`, run by the popup: the form, then Claude beside the list; what happened goes to result."""
     os.environ["TMUX_PANE"] = pane
     os.environ.setdefault("ESCDELAY", "25")
@@ -387,7 +394,7 @@ def popup_main(root, pane, result):
         if curses.has_colors():
             curses.use_default_colors()
         theme = tmux("show", "-gv", "@walle_theme").stdout.strip() or "dark"
-        return Form(scr, root, make_palette(curses, theme), framed=False).run()
+        return Form(scr, root, make_palette(curses, theme), framed=False, preset=preset).run()
 
     res = curses.wrapper(run)
     if not res:

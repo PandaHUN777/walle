@@ -6,6 +6,7 @@
   walle resume ID [--print]
   walle trash ID... [--yes]
   walle prune [--empty] [--older-than 30d] [--project TEXT] [--yes]
+  walle issues [--json]      your Linear cycle and the GitHub issues of the repos walle knows
   walle new [TICKET|name [title...]] [--type TYPE] [--branch NAME] [--no-start]
                              Claude in a worktree <repo>/.worktrees/<name> of the repo you're in
                              (created if needed); without a name or outside git, Claude right here
@@ -93,6 +94,25 @@ def cmd_new(words, no_start, kind=None, branch=None):
         start_claude(wt, label, ticket_prompt(spec["ticket"], root) if fresh else None)
 
 
+def cmd_issues(as_json):
+    from .issues import load_cache, refresh, rows, until
+    from .sessions import project_roots
+    cache = refresh(project_roots(all_sessions()), load_cache())
+    if as_json:
+        json.dump(cache["sources"], sys.stdout)
+        return print()
+    found = rows(cache)
+    if not found:
+        print("No issues: store a Linear key or use a repo with a GitHub remote (walle help, ISSUES).")
+    for r in found:
+        if r["row"] == "heading":
+            ends = f"  {until(r['ends'])}" if r.get("ends") else ""
+            error = f"  ({r['error']})" if r.get("error") else ""
+            print(f"\n\033[1m{r['title']}\033[0m  {r['note']}{ends}{error}")
+        else:
+            print(f"  {r['label']:<12} {r['status'][:12]:<12} {r['title'][:70]}")
+
+
 def cmd_clean(target, yes):
     folder = target if os.path.isdir(target) and ("/" in target or target in (".", "..")) else None
     if not folder:
@@ -131,9 +151,10 @@ def main():
         wp.add_argument("root")
         wp.add_argument("--pane", required=True)
         wp.add_argument("--result", required=True)
+        wp.add_argument("--preset")
         a = wp.parse_args(sys.argv[2:])
         from .popup import popup_main
-        return popup_main(a.root, a.pane, a.result)
+        return popup_main(a.root, a.pane, a.result, json.loads(a.preset) if a.preset else None)
     ap = argparse.ArgumentParser(prog="walle", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list")
@@ -150,6 +171,8 @@ def main():
     p.add_argument("--older-than")
     p.add_argument("--project")
     p.add_argument("--yes", action="store_true", help="trash them; without it, only print")
+    p = sub.add_parser("issues", help="your Linear cycle and the GitHub issues of the repos walle knows")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("new", help="Claude in a worktree <repo>/.worktrees/<name> of this repo (plain Claude without a name)")
     p.add_argument("words", nargs="*", metavar="TICKET|name [title]")
     p.add_argument("--type", help="type of a new branch (feature, bugfix…); the first of WALLE_BRANCH_TYPES by default")
@@ -183,6 +206,8 @@ def main():
     if a.cmd == "stop":
         return cmd_stop(a.yes)
 
+    if a.cmd == "issues":
+        return cmd_issues(a.json)
     if a.cmd == "list":
         sessions = all_sessions(a.project)
         if a.json:

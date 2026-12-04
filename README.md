@@ -5,7 +5,7 @@
 A tmux workspace for [Claude Code](https://claude.com/claude-code): your sessions in a list on the left, Claude on the right. Start each ticket in its own git worktree, and remove it again in one step, caches included.
 
 ```
- Sessions 4                       │
+ Sessions 4   Issues 7           │
                                   │ Claude Code
    my-app                         │
        2h  Fix login crash        │ > _
@@ -22,7 +22,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
  t worktree   s shell             │
  x close      del delete          │
  / search     space mark          │
- ? more                           │
+ tab issues   ? more              │
 ──────────────────────────────────│
  walle 14:03:27 │ cpu 17% mem 0.8G │ ✻ Add dark mode   ! Login screen
 ```
@@ -52,6 +52,7 @@ walle                          # open the workspace, or come back to it
 walle new ABC-123 login page   # Claude in a new worktree of the repo you're in
 walle clean ABC-123            # remove that worktree, its caches and sessions
 walle list                     # all sessions (--json for scripts)
+walle issues                   # your Linear cycle and GitHub issues
 walle stop                     # end the workspace; sessions stay resumable
 walle help                     # the manual: every command, key and setting
 ```
@@ -61,6 +62,10 @@ In the list, `⏎` opens a session, `n` starts a new Claude, `t` a new worktree,
 ## Worktrees
 
 `t` asks for a ticket or name like `ABC-123`, finds its branch locally or on `origin` (or makes a new `bugfix/ABC-123-…` from the default branch), creates `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. `walle clean` or `⌫` removes the folder, its Xcode DerivedData, its sessions, and the branch once it's merged. The details are in `walle help`.
+
+## Issues
+
+`tab` switches the list to your issues: the Linear cycle you're in (with a personal API key in the macOS keychain) and the open GitHub issues of the repos walle knows (with git's credential for the repo, or `gh`). `⏎` on one opens its worktree, or the new-worktree form filled in from it; `n` starts Claude in its repo, `b` opens it in the browser. They're cached, so the tab shows at once and offline, and walle only reads them. Setup in `walle help`; how tokens are kept in [SECURITY.md](SECURITY.md).
 
 ## Settings
 
