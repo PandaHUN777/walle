@@ -20,7 +20,7 @@ Trashed sessions go to the macOS Trash, so they can be restored from Finder.
 
 Environment: WALLE_BRANCH_PREFIX (default "feature/"), WALLE_START (folder the workspace starts in,
 default the current one), WALLE_WIDTH (list width, default 20%), WALLE_DERIVED_DATA_ROOT (default
-Xcode's DerivedData location).
+Xcode's DerivedData location), WALLE_CLAUDE_TUI (classic, or fullscreen for Claude's fullscreen renderer).
 """
 
 import argparse
@@ -142,7 +142,7 @@ def main():
     sub.add_parser("sessions", help="the sessions list on its own, in this terminal")
     sp = sub.add_parser("sidebar", help="show or hide the list on the left of the current tmux window (^A [)")
     sp.add_argument("window", nargs="?", help="tmux window id; the current one by default")
-    sub.add_parser("fit", help="set the list back to its width (tmux runs it when the window resizes)")
+    sub.add_parser("fit", help="set the list back to its width and hidden windows to the size beside it (tmux runs it)")
     p = sub.add_parser("stop", help="stop the workspace and everything running in it; sessions stay resumable")
     p.add_argument("--yes", action="store_true")
     a = ap.parse_args()

@@ -123,12 +123,32 @@ def parent_pid(pid):
 
 
 def tmux_panes():
-    fmt = "#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_width}\t#{@agent_session}\t#{@agents_role}"
+    fmt = "#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_width}\t#{@agent_session}\t#{@agents_role}\t#{pane_height}"
     rows = []
     for line in tmux("list-panes", "-a", "-F", fmt).stdout.splitlines():
-        pane, window, pid, width, ref, role = (line.split("\t") + [""] * 6)[:6]
-        rows.append({"pane": pane, "window": window, "pid": pid, "width": int(width or 0), "ref": ref, "role": role})
+        pane, window, pid, width, ref, role, height = (line.split("\t") + [""] * 7)[:7]
+        rows.append({"pane": pane, "window": window, "pid": pid, "width": int(width or 0), "ref": ref, "role": role,
+                     "height": int(height or 0)})
     return rows
+
+
+def size_hidden_windows():
+    """Keep every window out of sight at the size of the pane beside the list, and let the one in sight follow the
+    terminal. Opening a session then doesn't narrow its Claude: narrowing leaves a copy of its screen in the history."""
+    panes = tmux_panes()
+    sidebar = next((p for p in panes if p["role"] == "sidebar"), None)
+    beside = [p for p in panes if sidebar and p["window"] == sidebar["window"] and p["pane"] != sidebar["pane"]]
+    fmt = "#{window_id}\t#{window_active}\t#{session_attached}\t#{window_width}\t#{window_height}\t#{window-size}\t#{window_zoomed_flag}"
+    windows = [(line.split("\t") + [""] * 7)[:7] for line in tmux("list-windows", "-a", "-F", fmt).stdout.splitlines()]
+    main = max(beside, key=lambda p: p["width"]) if beside else None
+    if main and any(w[0] == main["window"] and w[6] == "1" for w in windows):
+        main = None  # zoomed, so not the width sessions open at
+    for window, active, attached, width, height, size, _ in windows:
+        if active == "1" and attached not in ("", "0"):
+            if size == "manual":
+                tmux("set-option", "-w", "-u", "-t", window, "window-size")
+        elif main and window != main["window"] and (width, height) != (str(main["width"]), str(main["height"])):
+            tmux("resize-window", "-t", window, "-x", str(main["width"]), "-y", str(main["height"]))
 
 
 def sync_window_names(sessions):
@@ -253,6 +273,7 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None):
         tmux("join-pane", "-h", "-s", existing, "-t", me)
         tmux("resize-pane", "-t", me, "-x", str(side_width(my_window)))
     elif existing != main:
+        size_hidden_windows()
         tmux("swap-pane", "-d", "-s", existing, "-t", main)
     tmux("select-pane", "-t", existing)
     return ""
@@ -301,10 +322,12 @@ def cmd_tmux():
 
 
 def cmd_fit():
-    """Give every sessions list its width back after the terminal window was resized."""
+    """Give every sessions list its width back after the terminal window was resized or another window shown,
+    and the windows out of sight their size."""
     for p in tmux_panes():
         if p["role"] == "sidebar" and p["width"] != side_width(p["window"]):
             tmux("resize-pane", "-t", p["pane"], "-x", str(side_width(p["window"])))
+    size_hidden_windows()
 
 
 def cmd_sidebar(window=None):
