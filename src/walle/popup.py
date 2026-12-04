@@ -162,7 +162,7 @@ class Form:
                 self.error = out["error"]
                 return
             folder, label = out["made"]
-            self.result = {"cwd": folder, "label": label, "prompt": ticket_prompt(spec["ticket"]), "notes": out["notes"]}
+            self.result = {"cwd": folder, "label": label, "prompt": ticket_prompt(spec["ticket"], self.root), "notes": out["notes"]}
 
         thread = threading.Thread(target=work, daemon=True)
         thread.start()

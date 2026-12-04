@@ -19,7 +19,8 @@ ID is `claude:<uuid>`, `cursor:<uuid>`, or a unique prefix of the uuid.
 Trashed sessions go to the macOS Trash, so they can be restored from Finder.
 
 Environment: WALLE_BRANCH_TYPES (default "feature bugfix hotfix chore release"; the first is the default),
-WALLE_TICKET_PROMPT (Claude's first message in a new ticket worktree, {ticket} for the ticket; "" for none), WALLE_START (folder the workspace starts in,
+WALLE_TICKET_PROMPT (Claude's first message in a new ticket worktree, {ticket} for the ticket, {number} for its
+number; "" for none; git config walle.ticketPrompt sets it for one repo), WALLE_START (folder the workspace starts in,
 default the current one), WALLE_WIDTH (list width, default 20%), WALLE_DERIVED_DATA_ROOT (default
 Xcode's DerivedData location), WALLE_CLAUDE_TUI (classic, or fullscreen for Claude's fullscreen renderer).
 """
@@ -87,7 +88,7 @@ def cmd_new(words, no_start, kind=None, branch=None):
         raise SystemExit(f"walle: {e}")
     print(f"{wt.replace(str(HOME), '~')}: " + " ".join(notes))
     if not no_start:
-        start_claude(wt, label, ticket_prompt(spec["ticket"]) if fresh else None)
+        start_claude(wt, label, ticket_prompt(spec["ticket"], root) if fresh else None)
 
 
 def cmd_clean(target, yes):

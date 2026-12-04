@@ -16,5 +16,6 @@ A tmux workspace for Claude Code, in plain Python (3.9+, no packages) with curse
 ## Conventions
 
 - Comments only where the code can't say it (a why, a constraint, an ordering), one or two lines, as sparse as the file.
-- README and ROADMAP change with the code: a new key, setting or behaviour goes into the README; done roadmap items are removed.
+- The README changes with the code: a new key, setting or behaviour goes into it.
+- Plans are GitHub issues (`enhancement`, `bug`, and `upstream` for Claude Code problems walle works around); a worktree for issue 12 is `GH-12`, and its last commit closes it (`Closes #12`).
 - The tmux features walle uses need tmux 3.3; check `tmux -V` before using anything newer.

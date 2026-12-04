@@ -133,7 +133,7 @@ Under the hood it:
 | Variable | Default |
 |---|---|
 | `WALLE_BRANCH_TYPES` | `feature bugfix hotfix chore release`, the first is the default; `git config walle.branchTypes "feat fix"` sets them for one repo (replaces `WALLE_BRANCH_PREFIX`) |
-| `WALLE_TICKET_PROMPT` | Claude's first message in a new ticket worktree, `{ticket}` for the ticket; empty for none |
+| `WALLE_TICKET_PROMPT` | Claude's first message in a new ticket worktree, `{ticket}` for the ticket and `{number}` for its number; empty for none. `git config walle.ticketPrompt "Read GitHub issue #{number} with gh issue view {number}…"` sets it for one repo, so `GH-12` means issue 12 there |
 | `WALLE_START` | the folder a new workspace starts in; the current one |
 | `WALLE_WIDTH` | the list's width, `20%` or a number of columns; it's kept when the terminal resizes |
 | `WALLE_DERIVED_DATA_ROOT` | Xcode's DerivedData location |
@@ -160,7 +160,7 @@ uv run pytest      # the tests; they use a temporary HOME, so your sessions and 
 
 GitHub Actions runs them on every push and pull request, on Python 3.9 and 3.15.
 
-Plans and ideas are in [ROADMAP.md](ROADMAP.md).
+Plans are [GitHub issues](https://github.com/fromastwithlove/walle/issues); see [ROADMAP.md](ROADMAP.md). `t GH-12` in the list starts a worktree for issue #12, with Claude reading it first.
 
 ## License
 

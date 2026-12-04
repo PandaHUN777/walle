@@ -157,6 +157,13 @@ def test_ticket_prompt_can_be_changed_or_turned_off(monkeypatch):
     assert ticket_prompt("ABC-1") is None
 
 
+def test_ticket_prompt_from_git_config_wins_and_knows_the_number(repo, monkeypatch):
+    monkeypatch.setenv("WALLE_TICKET_PROMPT", "Look up {ticket} in Jira.")
+    git(repo, "config", "walle.ticketPrompt", "Read GitHub issue #{number} with gh issue view {number}.")
+    assert ticket_prompt("GH-12", str(repo)) == "Read GitHub issue #12 with gh issue view 12."
+    assert ticket_prompt("GH-12") == "Look up GH-12 in Jira."
+
+
 # ---------- lookup ----------
 
 def test_lookup_lists_local_branches_first_then_origin_and_where_they_are(repo):
