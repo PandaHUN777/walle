@@ -15,6 +15,7 @@ from .common import (
 CACHE = HOME / ".cache" / "walle" / "claude-index.json"
 CACHE_VERSION = 4
 CLAUDE_JSON = HOME / ".claude.json"
+CONTEXT = HOME / ".cache" / "walle" / "context.json"
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 QUESTION_TOOLS = "AskUserQuestion|ExitPlanMode"
 TURN_ENDS = ("turn_duration", "stop_hook_summary", "local_command")
@@ -122,6 +123,48 @@ def agents_error():
     return _agents_error
 
 
+def load_context():
+    """What walle's status line saw: per session Claude's own share of the window it compacts at, with the model and
+    tokens it belongs to, and per model that window."""
+    try:
+        data = json.loads(CONTEXT.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return {key: data[key] if isinstance(data.get(key), dict) else {} for key in ("sessions", "models")}
+
+
+def save_context(sid, model, tokens, percent, window=None):
+    data = load_context()
+    entry = {"model": model, "tokens": tokens, "percent": percent}
+    if data["sessions"].get(sid) == entry and (not window or data["models"].get(model) == window):
+        return
+    data["sessions"][sid] = entry
+    if window:
+        data["models"][model] = window
+    try:
+        CONTEXT.parent.mkdir(parents=True, exist_ok=True)
+        # Each Claude runs its own status line: one temporary file per process.
+        tmp = CONTEXT.with_name(f"{CONTEXT.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(CONTEXT)
+    except OSError:
+        pass
+
+
+def context_share(context, sid, model, tokens):
+    """The share of the window Claude compacts at that `tokens` fill: Claude's own while it's about these tokens,
+    else from the window seen for the model; None when walle doesn't know the window."""
+    try:
+        seen = context["sessions"].get(sid) or {}
+        if tokens and seen.get("model") == model and seen.get("tokens") == tokens:
+            return seen["percent"] / 100
+        window = context["models"].get(model)
+        return tokens / window if tokens and window else None
+    except (AttributeError, KeyError, TypeError, ZeroDivisionError):
+        return None
+
+
 def claude_live():
     """sessionId -> (status, pid, kind, waitingFor); status 'busy', 'waiting', 'idle', ... or 'exited' for finished background ones."""
     global _agents_error
@@ -149,6 +192,7 @@ def claude_sessions():
     entries = cache.get("entries", {})
     fresh = {}
     live = claude_live()
+    context = load_context()
     sessions = []
     for path in (CLAUDE / "projects").glob("*/*.jsonl"):
         sid = path.stem
@@ -176,7 +220,7 @@ def claude_sessions():
             "lastActivity": int(st.st_mtime * 1000), "sizeBytes": st.st_size + sum(dir_size(p) if p.is_dir() else p.stat().st_size for p in extra),
             "messageCount": info["messages"], "costUSD": info["costUSD"],
             "model": info["model"], "effort": info["effort"], "context": info["context"], "compactions": info["compactions"],
-            "status": status, "pid": pid, "kind": kind, "isLive": status not in (None, "exited", "completed", "stopped", "done"),
+            "contextShare": context_share(context, sid, info["model"], info["context"]), "status": status, "pid": pid, "kind": kind, "isLive": status not in (None, "exited", "completed", "stopped", "done"),
             "waitingFor": waiting_for, "turn": info.get("turn"), "isCurrent": sid == CURRENT, "paths": [str(path)] + [str(p) for p in extra],
         })
     try:

@@ -85,8 +85,14 @@ the name follows within a few seconds.
 is the selected session, and a long name scrolls so you can read it; the one
 open on the right has an orange title.
 Below the list are the selected session's branch and git state, then the
-model and effort of Claude's last reply, the tokens in its context (yellow from
-200k, orange from 400k) and its cost:
+model and effort of Claude's last reply (xhigh and max in orange), the tokens in
+its context and its cost.
+The context turns yellow halfway to the point where Claude compacts it, and
+orange from three quarters.
+Claudes that walle starts tell how full their context is through its status
+line, which also teaches walle where each model compacts; for a model it hasn't
+seen, it takes 200k, or 1M for a model whose name ends in
+.Ql [1m] .
 .Pp
 .Bl -tag -width 8n -compact -offset indent
 .It ↑ ↓
@@ -96,7 +102,8 @@ files staged, modified, deleted, untracked
 .It ✖
 conflicts
 .It ↻
-times Claude compacted the context
+times Claude compacted the context, in yellow: a compacted session has lost
+detail
 .El
 .Pp
 Nothing means no changes.
@@ -608,7 +615,8 @@ The issues from the last fetch, readable only by you; deleting it is safe.
 Your Claude settings stay untouched.
 walle passes Claude its hooks (for the marks, and to clear the history on
 .Ql /clear )
-and a status line (for the plan's usage in the status bar) with
+and a status line (for the plan's usage in the status bar and how full each
+session's context is) with
 .Ql claude --settings ,
 only for the Claudes it starts.
 Its status line runs yours, from

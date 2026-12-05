@@ -1,10 +1,11 @@
 import io
 import json
+import os
 import subprocess
 
 import pytest
 
-from walle import workspace
+from walle import sessions, workspace
 
 
 @pytest.fixture
@@ -128,6 +129,73 @@ def test_statusline_prints_nothing_without_a_status_line_of_yours(statusline, tm
     monkeypatch.chdir(tmp_path)
     statusline("not json")
     assert capfd.readouterr().out == ""
+
+
+@pytest.fixture
+def context(tmp_path, monkeypatch):
+    path = tmp_path / "cache" / "context.json"
+    monkeypatch.setattr(sessions, "CONTEXT", path)
+    return path
+
+
+def claude_context(tmp_path, sid, tokens, percent, model="claude-opus-5-5"):
+    return status_input(tmp_path, session_id=sid, model={"id": model, "display_name": "Opus"},
+                        context_window={"total_input_tokens": tokens, "used_percentage": percent,
+                                        "context_window_size": 1000000})
+
+
+def test_statusline_keeps_claudes_share_per_session_and_the_window_per_model(statusline, context, tmp_path):
+    statusline(claude_context(tmp_path, "a", 65000, 13))
+    statusline(claude_context(tmp_path, "b", 30000, 6, model="claude-sonnet-5-5"))
+    statusline(claude_context(tmp_path, "a", 250000, 50))
+    assert json.loads(context.read_text()) == {
+        "sessions": {"a": {"model": "claude-opus-5-5", "tokens": 250000, "percent": 50},
+                     "b": {"model": "claude-sonnet-5-5", "tokens": 30000, "percent": 6}},
+        "models": {"claude-opus-5-5": 500000}}
+
+
+def test_statusline_leaves_the_file_alone_when_nothing_changed(statusline, context, tmp_path):
+    statusline(claude_context(tmp_path, "a", 65000, 13))
+    written = context.stat().st_mtime_ns
+    os.utime(context, ns=(written - 10**9, written - 10**9))
+    statusline(claude_context(tmp_path, "a", 65000, 13))
+    assert context.stat().st_mtime_ns == written - 10**9
+
+
+@pytest.mark.parametrize("extra", [
+    {}, {"session_id": "a", "model": {"id": "claude-opus-5-5"}},
+    {"session_id": "a", "model": {"id": "claude-opus-5-5"}, "context_window": "nonsense"},
+    {"session_id": "a", "model": {"id": "claude-opus-5-5"}, "context_window": {"total_input_tokens": 0, "used_percentage": 0}},
+    {"session_id": "a", "model": {"id": "claude-opus-5-5"}, "context_window": {"total_input_tokens": 9000, "used_percentage": None}},
+    {"session_id": "a", "model": {"id": "claude-opus-5-5"}, "context_window": {"total_input_tokens": True, "used_percentage": 5}},
+    {"session_id": "a", "context_window": {"total_input_tokens": 9000, "used_percentage": 5}},
+    {"session_id": None, "model": {"id": "claude-opus-5-5"}, "context_window": {"total_input_tokens": 9000, "used_percentage": 5}},
+], ids=["nothing", "no context", "not an object", "before a reply", "null percent", "bool tokens", "no model", "no session"])
+def test_statusline_keeps_nothing_without_a_share(statusline, context, tmp_path, extra):
+    statusline(status_input(tmp_path, **extra))
+    assert not context.exists()
+
+
+SEEN = {"sessions": {"a": {"model": "claude-opus-5-5", "tokens": 250000, "percent": 50}},
+        "models": {"claude-opus-5-5": 500000}}
+
+
+@pytest.mark.parametrize("sid, model, tokens, share", [
+    ("a", "claude-opus-5-5", 250000, 0.5),  # Claude's own share
+    ("a", "claude-opus-5-5", 400000, 0.8),  # resumed elsewhere since: the model's window
+    ("a", "claude-sonnet-5-5", 250000, None),  # another model, never seen
+    ("b", "claude-opus-5-5", 125000, 0.25),  # a session walle didn't start
+    ("b", "claude-opus-5-5", None, None),
+])
+def test_context_share_takes_claudes_own_else_the_models_window(sid, model, tokens, share):
+    assert sessions.context_share(SEEN, sid, model, tokens) == share
+
+
+def test_load_context_survives_a_broken_file(context):
+    context.parent.mkdir(parents=True)
+    for text in ("not json", "[]", '{"sessions": 3}'):
+        context.write_text(text)
+        assert sessions.load_context() == {"sessions": {}, "models": {}}
 
 
 def test_claude_gets_walles_status_line_with_its_hooks(monkeypatch):

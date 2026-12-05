@@ -71,7 +71,8 @@ HELP = [
     ("↑ ↓", "git: commits to push, to pull"),
     ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
     ("✖", "conflicts; none of these: no local changes"),
-    ("↻", "times Claude compacted the context"),
+    ("42k ctx", "context: yellow from halfway to Claude's auto-compact, orange from three quarters"),
+    ("↻", "times Claude compacted the context, in yellow: it has lost detail"),
     ("", ""),
     ("⇧← ⇧→", "list <-> Claude"),
     ("^A space", "last pane"),
@@ -140,6 +141,17 @@ def ago(ms):
 
 def tokens(n):
     return f"{n / 1_000_000:.1f}M" if n >= 1_000_000 else f"{round(n / 1000)}k"
+
+
+EFFORT_ROLES = {"high": "text", "xhigh": "accent", "max": "accent"}
+
+
+def context_role(tokens, share, model):
+    """The colour role of a context, by its share of the window Claude compacts at; when that's unknown, by the
+    tokens' share of 200k, or 1M for a [1m] model."""
+    if share is None:
+        share = tokens / (1_000_000 if (model or "").endswith("[1m]") else 200_000)
+    return "costly" if share >= 0.75 else "cost" if share >= 0.5 else "muted"
 
 
 def make_palette(curses, theme="dark"):
@@ -534,12 +546,12 @@ def tui():
                 if cur.get("model"):
                     lead.append((short_model(cur["model"]), C["soft"], False))
                 if cur.get("effort"):
-                    lead += [near, ({"medium": "med"}.get(cur["effort"], cur["effort"]), C["muted"], False)]
+                    lead += [near, ({"medium": "med"}.get(cur["effort"], cur["effort"]), C[EFFORT_ROLES.get(cur["effort"], "muted")], False)]
                 ctx = cur.get("context")
                 if ctx:
-                    lead += [gap, (f"{tokens(ctx)} ctx", C["costly"] if ctx >= 400_000 else C["cost"] if ctx >= 200_000 else C["muted"], False)]
+                    lead += [gap, (f"{tokens(ctx)} ctx", C[context_role(ctx, cur.get("contextShare"), cur.get("model"))], False)]
                 if cur.get("compactions"):
-                    lead += [near, (f"↻{cur['compactions']}", C["muted"], False)]
+                    lead += [near, (f"↻{cur['compactions']}", C["cost"], False)]
                 if lead and lead[0][2]:
                     lead.pop(0)
                 extra = [(f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)] if usd else []

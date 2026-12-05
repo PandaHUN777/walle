@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .common import CLAUDE, HOME
-from .sessions import QUESTION_TOOLS, STATES
+from .sessions import QUESTION_TOOLS, STATES, save_context
 
 
 # The list's width: a share of the window ("20%") or columns ("52"); a share never goes below 36 columns.
@@ -145,6 +145,22 @@ def report_usage(rate_limits):
         tmux(*args[:-1])
 
 
+# Below this share Claude's whole percent is too coarse to tell the window from.
+MIN_PERCENT = 10
+
+
+def report_context(sid, model, context_window):
+    """Keep Claude's share of the window it compacts at, which only the status line tells, for the colour of the
+    session's context; and that window, for the model's sessions that don't tell."""
+    model = model.get("id") if isinstance(model, dict) else None
+    cw = context_window if isinstance(context_window, dict) else {}
+    tokens, percent = cw.get("total_input_tokens"), cw.get("used_percentage")
+    if not (isinstance(sid, str) and sid and isinstance(model, str) and model and type(tokens) is int and tokens > 0
+            and type(percent) in (int, float) and percent > 0):
+        return
+    save_context(sid, model, tokens, percent, round(tokens * 100 / percent) if percent >= MIN_PERCENT else None)
+
+
 def own_statusline(project):
     """Your own statusLine command, which walle's replaces: from the project's local and shared settings, then yours."""
     for path in (Path(project) / ".claude" / "settings.local.json", Path(project) / ".claude" / "settings.json",
@@ -159,7 +175,8 @@ def own_statusline(project):
 
 
 def cmd_statusline():
-    """Claude's status line in walle: report the plan's usage to the bar, then print your own status line."""
+    """Claude's status line in walle: report the plan's usage to the bar, keep how full the session's context is,
+    then print your own status line."""
     raw = sys.stdin.read()
     try:
         data = json.loads(raw)
@@ -168,6 +185,7 @@ def cmd_statusline():
     data = data if isinstance(data, dict) else {}
     if in_tmux():
         report_usage(data.get("rate_limits"))
+    report_context(data.get("session_id"), data.get("model"), data.get("context_window"))
     workspace = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
     command = own_statusline(workspace.get("project_dir") or data.get("cwd") or os.getcwd())
     if command:
