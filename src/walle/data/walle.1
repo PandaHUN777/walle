@@ -325,11 +325,12 @@ back
 .Pp
 The status bar shows the CPU (100% is one core, as in Activity Monitor) and
 memory of everything in the workspace.
-On the right, on a Claude subscription, how much of its limits you've used,
-like
-.Ql 5h 42% 7d 18% :
+On the right, on a Claude subscription, how much of its limits you've used and
+the time until each resets, like
+.Ql 5h 42% 1h20 7d 18% 3d4h :
 the 5-hour and the weekly limit.
-A number turns orange from 70% and red from 90%.
+A number is green below 50%, plain from 50%, orange from 70% and red from 90%;
+the time is blue.
 The numbers come once a Claude started by walle has replied, and update while
 one draws its screen; each one goes once its limit resets, until a Claude
 reports it again.
