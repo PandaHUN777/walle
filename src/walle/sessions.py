@@ -114,12 +114,26 @@ def parse_claude(path):
     return info
 
 
+_agents_error = None
+
+
+def agents_error():
+    """The first line of what the last failing `claude agents` said (an older Claude Code doesn't have it), else None."""
+    return _agents_error
+
+
 def claude_live():
     """sessionId -> (status, pid, kind, waitingFor); status 'busy', 'waiting', 'idle', ... or 'exited' for finished background ones."""
+    global _agents_error
     try:
-        out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=20).stdout
-        rows = json.loads(out or "[]")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        r = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    said = (r.stderr or r.stdout).strip().splitlines()
+    _agents_error = None if r.returncode == 0 else said[0] if said else f"exit {r.returncode}"
+    try:
+        rows = json.loads(r.stdout or "[]") if r.returncode == 0 else []
+    except ValueError:
         return {}
     return {r["sessionId"]: (r.get("status") or "running", r.get("pid"), r.get("kind"), r.get("waitingFor"))
             for r in rows if r.get("sessionId")}

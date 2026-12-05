@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .common import HOME, WalleError, age, size
 from .sessions import (
-    SPINNER, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
+    SPINNER, agents_error, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
     session_state, tree
 )
 from .issues import (
@@ -209,6 +209,9 @@ def tui():
     def load():
         view["checked"] = time.time()
         sessions = all_sessions()
+        if agents_error() and not view.get("agents_warned"):
+            view["agents_warned"] = True
+            view["msg"] = f"claude agents failed: {agents_error()}. Run claude update for the session marks."
         if tmux_mode:
             # A session sitting in a tmux pane is running.
             panes = tmux_panes()

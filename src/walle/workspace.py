@@ -19,6 +19,8 @@ SIDEBAR_MIN = 36
 TMUX_SESSION = "walle"
 TMUX_SOCKET = "walle"
 TMUX_CONF = Path(__file__).resolve().parent / "data" / "tmux.conf"
+TMUX_MIN = (3, 3)
+CLAUDE_MISSING = "walle: Claude Code isn't on your PATH; install it from https://claude.com/claude-code"
 BRAND = "#d97757"
 
 
@@ -416,9 +418,21 @@ def ensure_sidebar(window):
     tmux("select-pane", "-t", pane)
 
 
-def cmd_tmux():
+def check_tools():
+    """Stop with what's missing before the workspace starts: tmux 3.3 or newer, and Claude Code."""
     if not shutil.which("tmux"):
         raise SystemExit("walle: tmux isn't installed (brew install tmux)")
+    shown = subprocess.run(["tmux", "-V"], capture_output=True, text=True).stdout.strip()
+    # A build from source can say `tmux master` instead of a version; let it through.
+    m = re.search(r"(\d+)\.(\d+)", shown)
+    if m and (int(m[1]), int(m[2])) < TMUX_MIN:
+        raise SystemExit(f"walle: needs tmux 3.3 or newer, found {shown} (brew upgrade tmux)")
+    if not shutil.which("claude"):
+        raise SystemExit(CLAUDE_MISSING)
+
+
+def cmd_tmux():
+    check_tools()
     if tmux("has-session", "-t", f"={TMUX_SESSION}").returncode != 0:
         start = Path(os.environ.get("WALLE_START") or os.getcwd()).expanduser()
         cols, rows = shutil.get_terminal_size((200, 50))

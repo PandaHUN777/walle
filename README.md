@@ -31,22 +31,25 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
 
 ## Install
 
-macOS with tmux, git, Python 3.9+ (macOS's own `python3` is fine) and Claude Code. No Python packages.
+macOS 15 or newer with tmux 3.3 or newer, git, Python 3.9+ (macOS's own `python3` is fine) and Claude Code. No Python packages.
 
 ```sh
 git clone https://github.com/fromastwithlove/walle.git ~/walle
 git -C ~/walle checkout "$(git -C ~/walle tag --list 'v*' --sort=-v:refname | head -1)"    # the newest release
+mkdir -p ~/.local/bin
 ln -s ~/walle/walle ~/.local/bin/walle    # any folder on your PATH
 ```
 
 `walle update` moves it to each new release. To work on walle, stay on `main` and update with `git pull`.
+
+Your Claude settings stay untouched: the Claudes walle starts get its hooks and status line through `claude --settings`, and that status line still runs yours.
 
 ## Use
 
 ```sh
 walle                          # open the workspace, or come back to it
 walle new ABC-123 login page   # Claude in a new worktree of the repo you're in
-walle clean ABC-123            # remove that worktree, its caches and sessions
+walle clean ABC-123            # remove that worktree, its sessions and (Xcode) caches
 walle list                     # all sessions (--json for scripts)
 walle issues                   # your Linear cycle and GitHub issues
 walle stop                     # end the workspace; sessions stay resumable
@@ -58,7 +61,7 @@ In the list, `⏎` opens a session, `n` starts a new Claude, `t` a new worktree,
 
 ## Worktrees
 
-`t` asks for a ticket or name like `ABC-123`, finds its branch locally or on `origin` (or makes a new one like `feature/ABC-123-…` from the default branch), creates `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. `walle clean` or `⌫` removes the folder, its Xcode DerivedData, its sessions, and the branch once it's merged. The details are in `walle help`.
+`t` asks for a ticket or name like `ABC-123`, finds its branch locally or on `origin` (or makes a new one like `feature/ABC-123-…` from the default branch), creates `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. `walle clean` or `⌫` removes the folder, its sessions, its Xcode DerivedData (in other repos there is none), and the branch once it's merged. The details are in `walle help`.
 
 ## Issues
 

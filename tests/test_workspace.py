@@ -151,3 +151,34 @@ def test_reload_does_nothing_when_walle_isnt_running(monkeypatch):
     monkeypatch.setattr(workspace, "tmux", lambda *a: calls.append(a) or subprocess.CompletedProcess(a, 1, "", ""))
     assert not workspace.reload_workspace()
     assert calls == [("has-session", "-t", "=walle")]
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    """Which tools are on the PATH, and what `tmux -V` prints."""
+    state = {"on_path": {"tmux", "claude"}, "version": "tmux 3.4"}
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: f"/bin/{name}" if name in state["on_path"] else None)
+    monkeypatch.setattr(workspace.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, state["version"] + "\n", ""))
+    return state
+
+
+@pytest.mark.parametrize("version", ["tmux 3.3", "tmux 3.3a", "tmux 3.10", "tmux next-3.4", "tmux master"])
+def test_check_tools_accepts_tmux_3_3_or_a_build_without_a_version(tools, version):
+    tools["version"] = version
+    workspace.check_tools()
+
+
+@pytest.mark.parametrize("version", ["tmux 3.2a", "tmux 2.9"])
+def test_check_tools_refuses_tmux_older_than_3_3(tools, version):
+    tools["version"] = version
+    with pytest.raises(SystemExit, match=f"needs tmux 3.3 or newer, found {version}"):
+        workspace.check_tools()
+
+
+def test_check_tools_refuses_a_missing_tmux_or_claude(tools):
+    tools["on_path"] = {"claude"}
+    with pytest.raises(SystemExit, match="tmux isn't installed"):
+        workspace.check_tools()
+    tools["on_path"] = {"tmux"}
+    with pytest.raises(SystemExit, match="Claude Code isn't on your PATH"):
+        workspace.check_tools()

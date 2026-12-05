@@ -53,6 +53,8 @@ It runs its own tmux server
 so
 .Pa ~/.tmux.conf
 isn't used.
+It needs macOS 15 or newer, tmux 3.3 or newer, git, Python 3.9 or newer and
+Claude Code.
 .Pp
 Projects are headings in the list, their worktrees
 .Pq Sq ⑂
@@ -114,6 +116,14 @@ it; see
 .Bl -tag -width Ds
 .It Nm
 Open the workspace, or come back to it.
+It stops with a message when tmux is missing or older than 3.3, or
+.Ql claude
+isn't on your
+.Ev PATH .
+When
+.Ql claude agents
+fails, as with an older Claude Code, the list says so once and shows fewer
+marks.
 .It Cm new Op Ar ticket | name Op Ar title ...
 Claude in a new worktree of the repo you're in, as described in
 .Sx WORKTREES ,

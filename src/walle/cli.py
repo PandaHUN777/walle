@@ -36,7 +36,9 @@ from pathlib import Path
 from .common import HOME, WalleError, parse_duration, sh_quote
 from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash
 from .worktrees import cleanup_plan, create_worktree, do_cleanup, inside, parse_spec, repo_root, ticket_prompt
-from .workspace import cmd_fit, cmd_sidebar, cmd_statusline, cmd_stop, cmd_tmux, reload_workspace, with_hooks
+from .workspace import (
+    CLAUDE_MISSING, cmd_fit, cmd_sidebar, cmd_statusline, cmd_stop, cmd_tmux, reload_workspace, with_hooks
+)
 from .tui import tui
 
 MANUAL = Path(__file__).resolve().parent / "data" / "walle.1"
@@ -60,7 +62,7 @@ def interactive():
     else:
         argv = ["claude", "--resume", s["id"]]
     print(f"$ cd {cwd or HOME} && {shlex.join(argv)}")
-    os.execvp(argv[0], with_hooks(argv))
+    exec_claude(with_hooks(argv))
 
 
 def start_claude(cwd, label=None, prompt=None):
@@ -70,7 +72,14 @@ def start_claude(cwd, label=None, prompt=None):
     tail = [prompt] if prompt else []
     os.chdir(cwd)
     print(f"$ cd {sh_quote(cwd)} && {shlex.join(argv + tail)}")
-    os.execvp(argv[0], with_hooks(argv) + tail)
+    exec_claude(with_hooks(argv) + tail)
+
+
+def exec_claude(argv):
+    try:
+        os.execvp(argv[0], argv)
+    except FileNotFoundError:
+        raise SystemExit(CLAUDE_MISSING)
 
 
 def cmd_new(words, no_start, kind=None, branch=None):
