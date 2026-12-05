@@ -520,7 +520,7 @@ def tui():
             gap = ("  ", C["rule"], True)
             branch, changes = [], []
             if g:
-                branch.append((g["branch"], C["branch"], False))
+                branch.append(("⎇ " + g["branch"], C["branch"], False))
                 if g["ahead"]:
                     branch.append((f"  ↑{g['ahead']}", C["sync"], False))
                 if g["behind"]:
@@ -533,11 +533,9 @@ def tui():
                     if g[key]:
                         changes += [gap, (f"{icon}{g[key]}", C[colour], False)]
             elif checking:
-                branch = [("checking git…", C["muted"], False)]
+                branch = [("⎇ checking git…", C["muted"], False)]
             if g and g["gone"]:
                 branch.append(("  gone upstream", C["tag"], False))
-            if branch:
-                branch = [("⎇ ", C["muted"], False)] + branch
             lead, extra = [], []
             if cur["row"] == "session":
                 # What Claude is doing is left to the mark in the list and the window names.
