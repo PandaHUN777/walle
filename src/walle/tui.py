@@ -35,7 +35,7 @@ MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long sele
 
 BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x", "close"), ("del", "delete"),
        ("/", "search"), ("space", "mark"), ("tab", "issues"), ("?", "more")]
-ISSUE_BAR = [("enter", "start"), ("n", "in repo"), ("p", "pick repo"), ("b", "browser"), ("/", "search"), ("r", "refresh"),
+ISSUE_BAR = [("enter", "start"), ("n", "in repo"), ("p", "other repo"), ("b", "browser"), ("/", "search"), ("r", "refresh"),
              ("tab", "sessions"), ("?", "more")]
 NAV = ("j", "k", "g", "G", "/", "?", "q", "\x1b", "\t")
 HELP = [
@@ -55,7 +55,7 @@ HELP = [
     ("", ""),
     ("issue ⏎", "its worktree; else the new-worktree form, filled in from the issue"),
     ("issue n", "Claude in its repo, no worktree"),
-    ("issue p", "pick another repo for this issue, then as ⏎"),
+    ("issue p", "start it in another repo, for this issue only"),
     ("issue b", "open it in the browser"),
     ("⑂", "a worktree named after the issue exists"),
     ("◐ ○ ◌", "started, to do, backlog; yellow, green review, blue testing, red blocked"),
@@ -425,8 +425,12 @@ def tui():
                     stdscr.addnstr(1, right, text, len(text), attr)
                     right += len(text)
         cols = max(1, (w - 1) // 13)
+        picking = view.get("picking")
         bar = ISSUE_BAR if issues_tab else BAR
         bar_rows = [bar[i:i + cols] for i in range(0, len(bar), cols)]
+        if picking:
+            team = picking["issue"].get("team")
+            bar_rows = [[("enter", f"start, remember for {team}" if picking["team"] else "start there"), ("esc", "cancel")]]
         bottom = h - len(bar_rows) - 1
         if view["help"]:
             import textwrap
@@ -560,17 +564,19 @@ def tui():
         for x in items:
             if x["row"] == "issue":
                 widths[x["group"]] = max(widths.get(x["group"], 0), len(x["label"]))
-        picking = view.get("picking")
         if picking:
-            team = picking["issue"].get("team")
-            ask = f"Which repo do {team} issues go in?" if picking["team"] else f"Which repo is {picking['issue']['label']} for?"
+            issue = picking["issue"]
+            ask = f"Start {issue.get('team')} issues in which repo?" if picking["team"] else f"Start {issue['label']} in which repo?"
             stdscr.addnstr(body_top, 3, ask, w - 4, C["project"])
-            for n, (project, root) in enumerate(picking["choices"][:max(0, body_h - 2)]):
-                chosen = n == picking["i"]
-                stdscr.addnstr(body_top + 1 + n, 1, "❯" if chosen else " ", 1, C["selection"])
-                stdscr.addnstr(body_top + 1 + n, 3, project, w - 4, C["selected"] if chosen else C["text"])
-            done = "⏎ remembers it for the team" if picking["team"] else "⏎ for this issue only"
-            stdscr.addnstr(body_top + body_h - 1, 3, f"{done}  esc cancels", w - 4, C["muted"])
+            now = None if picking["team"] else issue_root(issue)
+            width = max(len(project) for project, _ in picking["choices"])
+            for n, (project, root) in enumerate(picking["choices"][:max(0, body_h - 1)]):
+                chosen, y = n == picking["i"], body_top + 1 + n
+                stdscr.addnstr(y, 1, "❯" if chosen else " ", 1, C["selection"])
+                stdscr.addnstr(y, 3, project, w - 4, C["selected"] if chosen else C["text"])
+                if root == now and 3 + width + 2 + 9 <= w - 1:
+                    stdscr.addnstr(y, 3 + width + 2, "⑂", 1, C["tag"] if worktree_of(issue, root) else C["success"])
+                    stdscr.addnstr(y, 3 + width + 4, "current", 7, C["muted"])
         for row, s in enumerate([] if picking else items[view["top"]:view["top"] + body_h]):
             y = body_top + row
             selected = view["top"] + row == view["sel"]
@@ -681,7 +687,14 @@ def tui():
             stdscr.addnstr(bottom - 1 - len(notes) + n, 1, line, w - 2, C["note"])
         stdscr.addnstr(bottom - 1, 0, "─" * (w - 1), w - 1, C["rule"])
         for n, row in enumerate(bar_rows):
+            x = 1
             for c, (key, what) in enumerate(row):
+                if picking:
+                    # Two keys with longer words: laid out one after the other, not in the grid.
+                    stdscr.addnstr(bottom + n, x, key, len(key), C["key"])
+                    stdscr.addnstr(bottom + n, x + len(key) + 1, what, max(0, w - x - len(key) - 2), C["label"])
+                    x += len(key) + 1 + len(what) + 2
+                    continue
                 x = 1 + c * 13
                 stdscr.addnstr(bottom + n, x, key, 5, C["key"])
                 stdscr.addnstr(bottom + n, x + len(key) + 1, what, 12 - len(key) - 1, C["label"])
