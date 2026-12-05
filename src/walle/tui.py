@@ -538,11 +538,11 @@ def tui():
                 branch.append(("  gone upstream", C["tag"], False))
             if branch:
                 branch = [("⎇ ", C["muted"], False)] + branch
+            lead, extra = [], []
             if cur["row"] == "session":
                 # What Claude is doing is left to the mark in the list and the window names.
                 usd = cur.get("costUSD") or 0
                 near = (" ", C["rule"], True)
-                lead = []
                 if cur.get("model"):
                     lead.append((short_model(cur["model"]), C["soft"], False))
                 if cur.get("effort"):
@@ -555,10 +555,6 @@ def tui():
                 if lead and lead[0][2]:
                     lead.pop(0)
                 extra = [(f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)] if usd else []
-            else:
-                lead = [(f"{cur['count']} session{'s' if cur['count'] != 1 else ''}", C["soft"], False)]
-                wts = sum(1 for x in items if x["row"] == "worktree" and x["project"] == cur["project"]) if cur["row"] == "project" else 0
-                extra = [(f"{wts} worktree{'s' if wts != 1 else ''}", C["muted"], False)] if wts else []
             details += flow(folder_line(cur), 3) + flow(branch + changes, 2) + spread(lead, extra)
         import textwrap
         if view["msg"] != view.get("msg_shown"):
