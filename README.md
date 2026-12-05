@@ -58,7 +58,7 @@ In the list, `⏎` opens a session, `n` starts a new Claude, `t` a new worktree,
 
 ## Worktrees
 
-`t` asks for a ticket or name like `ABC-123`, finds its branch locally or on `origin` (or makes a new `bugfix/ABC-123-…` from the default branch), creates `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. `walle clean` or `⌫` removes the folder, its Xcode DerivedData, its sessions, and the branch once it's merged. The details are in `walle help`.
+`t` asks for a ticket or name like `ABC-123`, finds its branch locally or on `origin` (or makes a new one like `feature/ABC-123-…` from the default branch), creates `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. `walle clean` or `⌫` removes the folder, its Xcode DerivedData, its sessions, and the branch once it's merged. The details are in `walle help`.
 
 ## Issues
 
