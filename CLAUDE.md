@@ -41,5 +41,5 @@ walle is for anyone who runs Claude Code, so a feature must work on setups unlik
   - A new key also goes into `HELP` in `tui.py` (the `?` screen), a new command into `cli.py`'s docstring.
 - Plans are GitHub issues, with no roadmap file (`enhancement`, `bug`, and `upstream` for Claude Code problems walle works around); a worktree for issue 12 is `GH-12`, and its last commit closes it (`Closes #12`).
   - The title is a plain sentence about the outcome, with no prefix: walle builds the worktree name from it.
-  - The area goes in an `area/…` label (`area/list`, `area/worktrees`, `area/status-bar` …). Reuse one before adding one, and give a new one a description.
+  - What to pick up next is the milestone: the next release's, named after its version (`0.2`), first, then `Later`. A new issue goes into one of them; `upstream` issues stay without.
 - The tmux features walle uses need tmux 3.3; check `tmux -V` before using anything newer.
