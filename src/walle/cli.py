@@ -15,6 +15,8 @@
                              its branch goes too if merged or gone upstream
   walle sidebar              show or hide the list on the left of the current tmux window
   walle stop [--yes]         stop the workspace and every Claude and shell in it; the sessions stay resumable
+  walle update               move walle's clone to the newest release
+  walle --version
   walle help                 the manual
 
 ID is `claude:<uuid>` or a unique prefix of the uuid.
@@ -34,7 +36,7 @@ from pathlib import Path
 from .common import HOME, WalleError, parse_duration, sh_quote
 from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash
 from .worktrees import cleanup_plan, create_worktree, do_cleanup, inside, parse_spec, repo_root, ticket_prompt
-from .workspace import cmd_fit, cmd_sidebar, cmd_statusline, cmd_stop, cmd_tmux, with_hooks
+from .workspace import cmd_fit, cmd_sidebar, cmd_statusline, cmd_stop, cmd_tmux, reload_workspace, with_hooks
 from .tui import tui
 
 MANUAL = Path(__file__).resolve().parent / "data" / "walle.1"
@@ -138,9 +140,23 @@ def cmd_clean(target, yes):
         print(f"Your shell is still in the removed folder: cd {sh_quote(plan['root'])}")
 
 
+def cmd_update():
+    from .update import update
+    try:
+        message, moved = update()
+    except WalleError as e:
+        raise SystemExit(f"walle: {e}")
+    print(message)
+    if moved and reload_workspace():
+        print("Restarted the list and reloaded the tmux settings; your Claudes keep running.")
+
+
 def main():
     if len(sys.argv) == 1:
         return cmd_tmux()
+    if sys.argv[1] == "--version":
+        from .update import version
+        return print(f"walle {version()}")
     if sys.argv[1] == "_statusline":
         # Claude's status line in walle's tmux (with_hooks passes it); not for typing.
         return cmd_statusline()
@@ -186,6 +202,7 @@ def main():
     sub.add_parser("fit", help="set the list back to its width and hidden windows to the size beside it (tmux runs it)")
     p = sub.add_parser("stop", help="stop the workspace and everything running in it; sessions stay resumable")
     p.add_argument("--yes", action="store_true")
+    sub.add_parser("update", help="move walle's clone to the newest release")
     sub.add_parser("help", help="the manual: keys, worktrees and settings")
     a = ap.parse_args()
 
@@ -204,6 +221,8 @@ def main():
         return cmd_clean(a.target, a.yes)
     if a.cmd == "stop":
         return cmd_stop(a.yes)
+    if a.cmd == "update":
+        return cmd_update()
 
     if a.cmd == "issues":
         return cmd_issues(a.json)

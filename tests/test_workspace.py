@@ -135,3 +135,19 @@ def test_claude_gets_walles_status_line_with_its_hooks(monkeypatch):
     argv = workspace.with_hooks(["claude", "--resume", "x"])
     passed = json.loads(argv[argv.index("--settings") + 1])
     assert passed["statusLine"]["command"].endswith("_statusline") and "Stop" in passed["hooks"]
+
+
+def test_reload_rereads_the_settings_and_restarts_only_the_list(fake_tmux, monkeypatch):
+    state, calls = fake_tmux
+    state["panes"] = [LIST, BESIDE]
+    monkeypatch.setattr(workspace, "self_command", lambda: "walle sessions")
+    assert workspace.reload_workspace()
+    assert calls == [("has-session", "-t", "=walle"), ("source-file", str(workspace.TMUX_CONF)),
+                     ("respawn-pane", "-k", "-t", "%1", "-c", str(workspace.HOME), "walle sessions")]
+
+
+def test_reload_does_nothing_when_walle_isnt_running(monkeypatch):
+    calls = []
+    monkeypatch.setattr(workspace, "tmux", lambda *a: calls.append(a) or subprocess.CompletedProcess(a, 1, "", ""))
+    assert not workspace.reload_workspace()
+    assert calls == [("has-session", "-t", "=walle")]

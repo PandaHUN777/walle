@@ -1,0 +1,59 @@
+name: Release
+
+# Run by hand from the Actions tab: tests, then the next version is committed, tagged and released.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "patch: fixes. minor: something new, or anything that breaks while at 0.x. major: 1.0.0 and later breaks."
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      notes:
+        description: "Notes for the top of the release, like what breaks (optional)"
+        type: string
+        required: false
+
+concurrency: release
+
+jobs:
+  tests:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/tests.yml
+
+  release:
+    needs: tests
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Every tag and commit, for the last release and the notes since it.
+          fetch-depth: 0
+      - name: Bump, commit and tag
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          GH_TOKEN: ${{ github.token }}
+        # The tag is assigned before it's echoed: a failure inside $(…) in an echo wouldn't fail the step.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898213+github-actions[bot]@users.noreply.github.com"
+          last=$(python3 .github/release.py last)
+          if [ -n "$last" ] && ! gh release view "$last" > /dev/null 2>&1; then
+            # A run whose release step failed left this tag without a release: finish it instead of bumping again.
+            tag=$(python3 .github/release.py notes "$last" "$RUNNER_TEMP/notes.md")
+          else
+            tag=$(python3 .github/release.py bump "$BUMP" "$RUNNER_TEMP/notes.md")
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Push
+        # Atomic, so a main that moved since the checkout fails the release instead of leaving a lone tag.
+        run: git push --atomic origin HEAD:main "${{ steps.bump.outputs.tag }}"
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: gh release create "$TAG" --title "walle ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

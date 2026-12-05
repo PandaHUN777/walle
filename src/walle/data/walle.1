@@ -1,5 +1,5 @@
 .\" -*- coding: utf-8 -*-
-.Dd December 4, 2026
+.Dd December 5, 2026
 .Dt WALLE 1
 .Os
 .Sh NAME
@@ -39,7 +39,9 @@
 .Cm issues
 .Op Fl -json
 .Nm
-.Cm sessions | sidebar | stop | help
+.Cm sessions | sidebar | stop | update | help
+.Nm
+.Fl -version
 .Sh DESCRIPTION
 .Nm
 opens a tmux workspace with your Claude Code sessions in a list on the left
@@ -171,6 +173,24 @@ Show or hide the list in the current tmux window, like
 .It Cm stop
 End the workspace and every Claude and shell in it; the sessions stay
 resumable.
+.It Cm update
+Move the clone walle runs from to the newest release: fetch the tags from
+.Ql origin
+and check out the newest
+.Ql v Ns Ar X.Y.Z .
+A running workspace reloads its tmux settings and restarts the list with the
+new code; Claude and the shells keep running.
+It only moves a clone that's on a release.
+On a branch, where you work on walle, it leaves the clone alone and says to use
+.Ql git pull ,
+and it refuses while the clone has local changes.
+An installed package updates with the tool that installed it.
+.It Fl -version
+Print the version: a release like
+.Ql 0.2.0 ,
+or in a clone between releases the last one, the commits since and the
+commit, like
+.Ql 0.2.0-5-gabc1234 .
 .It Cm help
 Show this manual.
 .El

@@ -34,16 +34,12 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
 macOS with tmux, git, Python 3.9+ (macOS's own `python3` is fine) and Claude Code. No Python packages.
 
 ```sh
-uv tool install git+https://github.com/fromastwithlove/walle    # update: uv tool upgrade walle
+git clone https://github.com/fromastwithlove/walle.git ~/walle
+git -C ~/walle checkout "$(git -C ~/walle tag --list 'v*' --sort=-v:refname | head -1)"    # the newest release
+ln -s ~/walle/walle ~/.local/bin/walle    # any folder on your PATH
 ```
 
-Or from a clone, which updates with `git pull`:
-
-```sh
-git clone https://github.com/fromastwithlove/walle.git
-ln -s "$PWD/walle/walle" ~/.local/bin/walle    # any folder on your PATH
-mkdir -p ~/.local/share/man/man1 && ln -s "$PWD/walle/src/walle/data/walle.1" ~/.local/share/man/man1/    # for `man walle`
-```
+`walle update` moves it to each new release. To work on walle, stay on `main` and update with `git pull`.
 
 ## Use
 
@@ -54,6 +50,7 @@ walle clean ABC-123            # remove that worktree, its caches and sessions
 walle list                     # all sessions (--json for scripts)
 walle issues                   # your Linear cycle and GitHub issues
 walle stop                     # end the workspace; sessions stay resumable
+walle update                   # move to the newest release
 walle help                     # the manual: every command, key and setting
 ```
 
@@ -77,6 +74,8 @@ Environment variables: `WALLE_BRANCH_TYPES`, `WALLE_TICKET_PROMPT`, `WALLE_START
 ./walle            # this clone's code
 uv run pytest      # the tests, with a temporary HOME
 ```
+
+A release: run the Release workflow in the Actions tab and pick patch, minor or major.
 
 Plans are [GitHub issues](https://github.com/fromastwithlove/walle/issues): enhancements, bugs, and [upstream](https://github.com/fromastwithlove/walle/issues?q=is%3Aissue%20state%3Aopen%20label%3Aupstream) ones for Claude Code problems walle works around.
 

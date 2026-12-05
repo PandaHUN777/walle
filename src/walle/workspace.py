@@ -452,6 +452,18 @@ def cmd_sidebar(window=None):
         ensure_sidebar(window)
 
 
+def reload_workspace():
+    """After an update: tmux reads the new settings and the list restarts with the new code, so a popup never runs
+    newer code than the list that opened it. Claude's panes keep running. False when walle isn't running."""
+    if tmux("has-session", "-t", f"={TMUX_SESSION}").returncode != 0:
+        return False
+    tmux("source-file", str(TMUX_CONF))
+    for p in tmux_panes():
+        if p["role"] == "sidebar":
+            tmux("respawn-pane", "-k", "-t", p["pane"], "-c", str(HOME), self_command())
+    return True
+
+
 def cmd_stop(yes):
     """Stop walle's tmux server with everything in it; the conversations stay and can be resumed."""
     r = tmux("list-panes", "-a", "-F", "#{@agents_role}\t#{@walle_state}\t#{window_name}\t#{pane_current_command}")
