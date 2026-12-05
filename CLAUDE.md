@@ -14,6 +14,15 @@ walle is public. NEVER put anything from private sources (Linear, Jira, Slack, p
 - Use made-up examples instead (`APP-123`, `Fix login crash`, `my-app`), never one adapted from a real ticket.
 - Real data seen while testing stays in the terminal. Before a commit or a GitHub write, check that the text has none of it.
 
+## For everyone, not one setup
+
+walle is for anyone who runs Claude Code, so a feature must work on setups unlike ours. Check this when planning a feature, before writing its issue, and say in the issue how it works for someone else.
+
+- Read what the tools already provide (Claude Code's data, git, tmux, Linear's or GitHub's own fields), never a convention only some repos follow: label names, branch or ticket formats, folder layouts. A priority from Linear's field, yes; one from `priority: high` labels, no.
+- Optional parts stay optional: no Linear key, no GitHub credential, no Xcode, any repo and branch naming. Without one, its feature stays out of sight, and nothing breaks or nags.
+- Defaults suit most people. Anything team- or taste-specific gets a setting (`WALLE_*`, or `git config` per repo) documented in the manual.
+- If it only fits our own workflow, it doesn't go in walle: it belongs in personal config such as `~/.config/walle/tmux.conf`, or a script.
+
 ## Colours
 
 - Every colour comes from one palette, by role: `make_palette()` in `tui.py` for curses, the `@c_*` options in `data/dark.conf` and `data/light.conf` for tmux. Drawing code and tmux formats use the roles (`C["accent"]`, `#{@c_text}`), never a colour number or `curses.COLOR_*`.
@@ -31,4 +40,6 @@ walle is public. NEVER put anything from private sources (Linear, Jira, Slack, p
   - `README.md` stays short: what walle is, install, the main commands and keys, then a pointer to `walle help`. Details belong in the manual, not here.
   - A new key also goes into `HELP` in `tui.py` (the `?` screen), a new command into `cli.py`'s docstring.
 - Plans are GitHub issues, with no roadmap file (`enhancement`, `bug`, and `upstream` for Claude Code problems walle works around); a worktree for issue 12 is `GH-12`, and its last commit closes it (`Closes #12`).
+  - The title is a plain sentence about the outcome, with no prefix: walle builds the worktree name from it.
+  - The area goes in an `area/…` label (`area/list`, `area/worktrees`, `area/status-bar` …). Reuse one before adding one, and give a new one a description.
 - The tmux features walle uses need tmux 3.3; check `tmux -V` before using anything newer.
