@@ -95,9 +95,8 @@ def cmd_new(words, no_start, kind=None, branch=None):
 
 
 def cmd_issues(as_json):
-    from .issues import load_cache, refresh, rows, until
-    from .sessions import project_roots
-    cache = refresh(project_roots(all_sessions()), load_cache())
+    from .issues import known_repos, load_cache, refresh, rows, until
+    cache = refresh(known_repos(all_sessions()), load_cache())
     if as_json:
         json.dump(cache["sources"], sys.stdout)
         return print()

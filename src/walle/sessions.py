@@ -14,6 +14,7 @@ from .common import (
 
 CACHE = HOME / ".cache" / "walle" / "claude-index.json"
 CACHE_VERSION = 4
+CLAUDE_JSON = HOME / ".claude.json"
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 QUESTION_TOOLS = "AskUserQuestion|ExitPlanMode"
 TURN_ENDS = ("turn_duration", "stop_hook_summary", "local_command")
@@ -285,6 +286,16 @@ def project_roots(sessions):
         if not s.get("worktreePath") and cwd and s["project"] not in roots and os.path.isdir(os.path.join(cwd, ".git")):
             roots[s["project"]] = cwd
     return roots
+
+
+def claude_folders():
+    """Every folder Claude has run in: ~/.claude.json keeps them after their transcripts are deleted. Its format isn't
+    documented, so anything unexpected gives none."""
+    try:
+        projects = json.loads(CLAUDE_JSON.read_text()).get("projects")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [p for p in projects if isinstance(p, str)] if isinstance(projects, dict) else []
 
 
 def listed_worktrees(roots):

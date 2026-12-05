@@ -422,10 +422,15 @@ Linear under Settings, Account, Security & access, and store it with
 which asks for it, so it lands in no shell history or dotfile.
 Without the key there is no Linear heading.
 .It
-GitHub: the open issues of each repo walle knows (one with sessions) whose
+GitHub: the open issues of each repo walle knows whose
 .Ql origin
 is on GitHub: all of them when your account owns the repo, else only those
-assigned to you.
+assigned to you, up to 500.
+walle knows a repo when a session ran in it or in a folder inside it, or when
+Claude ever ran there: the folders listed in
+.Pa ~/.claude.json ,
+which Claude keeps after it deletes old transcripts.
+A repo that's in neither, or whose folder is gone, drops out of the tab.
 walle uses the credential git uses for that remote
 .Pq Ql git credential fill ,
 else

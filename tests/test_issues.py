@@ -1,9 +1,10 @@
+import json
 import urllib.error
 
 import pytest
 
 from conftest import git
-from walle import issues
+from walle import issues, sessions
 from walle.worktrees import ticket_prompt
 
 
@@ -24,8 +25,8 @@ def http(monkeypatch):
     """http_json answering from `answers` (url prefix -> value or exception), recording each request."""
     answers, calls = {}, []
 
-    def fake(url, headers, body=None):
-        calls.append((url, headers))
+    def fake(url, headers, body=None, pages=1):
+        calls.append((url, headers, pages))
         hit = next(v for k, v in answers.items() if url.startswith(k))
         if isinstance(hit, Exception):
             raise hit
@@ -74,6 +75,38 @@ def test_github_lists_all_issues_of_your_own_repo_and_only_yours_elsewhere(http,
     found = issues.github_issues(str(repo))
     assert [(i["key"], i["label"]) for i in found] == [("GH-1", "#1"), ("GH-2", "#2")]
     assert query in calls[-1][0] and (login == "someone") == ("assignee" in calls[-1][0])
+    assert calls[-1][2] == issues.GITHUB_PAGES and calls[-1][1]["X-GitHub-Api-Version"] == "2022-11-28"
+
+
+class Page:
+    def __init__(self, body, link=None):
+        self.body, self.headers = body, {"Link": link} if link else {}
+
+    def read(self):
+        return self.body.encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_a_list_follows_the_next_page_links_up_to_the_limit(monkeypatch):
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request.full_url)
+        n = len(asked)
+        return Page(f"[{n}]", f'<https://api.github.com/x?page={n + 1}>; rel="next", <https://api.github.com/x?page=9>; rel="last"')
+
+    monkeypatch.setattr(issues.urllib.request, "urlopen", urlopen)
+    assert issues.http_json("https://api.github.com/x?page=1", {}, pages=3) == [1, 2, 3]
+    assert asked == [f"https://api.github.com/x?page={n}" for n in (1, 2, 3)]
+    asked.clear()
+    monkeypatch.setattr(issues.urllib.request, "urlopen", lambda request, timeout: asked.append(1) or Page("[1, 2]"))
+    assert issues.http_json("https://api.github.com/x", {}, pages=3) == [1, 2] and len(asked) == 1
+    assert issues.http_json("https://api.github.com/x", {}) == [1, 2]
 
 
 def test_github_tries_the_next_credential_when_one_is_refused(http, monkeypatch, repo):
@@ -81,7 +114,7 @@ def test_github_tries_the_next_credential_when_one_is_refused(http, monkeypatch,
     monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["work", "personal"]))
     answers, calls = http
 
-    def user(url, headers, body=None):
+    def user(url, headers, body=None, pages=1):
         calls.append(headers["Authorization"])
         if headers["Authorization"] == "Bearer work":
             raise refused(404)
@@ -97,6 +130,29 @@ def test_github_is_left_out_without_a_github_remote_or_credentials(monkeypatch, 
     git(repo, "remote", "set-url", "origin", "https://github.com/me/app.git")
     monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter([]))
     assert issues.github_issues(str(repo)) is None
+
+
+def test_repos_come_from_sessions_their_subfolders_and_the_folders_claude_ran_in(monkeypatch, repo, tmp_path):
+    other, plain_folder = tmp_path / "other", tmp_path / "notes"
+    git(tmp_path, "init", "-q", str(other))
+    (other / "src").mkdir()
+    plain_folder.mkdir()
+    folders = [str(other / "src"), str(plain_folder), str(tmp_path / "gone"), str(repo)]
+    monkeypatch.setattr(sessions, "CLAUDE_JSON", tmp_path / ".claude.json")
+    sessions.CLAUDE_JSON.write_text(json.dumps({"projects": {f: {} for f in folders}}))
+    (repo / "src").mkdir()
+    in_subfolder = {"project": "src", "cwd": str(repo / "src"), "root": None, "worktreePath": None}
+    assert issues.known_repos([in_subfolder]) == {"app": str(repo), "other": str(other)}
+    assert issues.known_repos([{**in_subfolder, "project": "app", "root": str(repo)}]) == {"app": str(repo), "other": str(other)}
+
+
+@pytest.mark.parametrize("text", ["[]", '"text"', '{"projects": ["/a"]}', '{"projects": null}', "not json"])
+def test_claude_folders_are_none_when_its_file_looks_unexpected(monkeypatch, tmp_path, text):
+    monkeypatch.setattr(sessions, "CLAUDE_JSON", tmp_path / ".claude.json")
+    sessions.CLAUDE_JSON.write_text(text)
+    assert sessions.claude_folders() == []
+    monkeypatch.setattr(sessions, "CLAUDE_JSON", tmp_path / "missing.json")
+    assert sessions.claude_folders() == []
 
 
 def test_a_failed_refresh_keeps_the_cached_issues_with_the_error(monkeypatch):

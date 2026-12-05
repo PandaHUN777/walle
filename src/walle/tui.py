@@ -15,8 +15,8 @@ from .sessions import (
     session_state, tree
 )
 from .issues import (
-    REFRESH as ISSUES_REFRESH, branch_type, load_cache, refresh as refresh_issues, remember_team, rows as issue_rows,
-    team_roots, until, worktree_name, worktree_of
+    REFRESH as ISSUES_REFRESH, branch_type, known_repos, load_cache, refresh as refresh_issues, remember_team,
+    rows as issue_rows, team_roots, until, worktree_name, worktree_of
 )
 from .theme import DATA, detect
 from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, repo_root, ticket_prompt
@@ -233,12 +233,13 @@ def tui():
         """Fetch the issues in the background; the list shows the cached ones meanwhile."""
         if view["fetching"] or (not force and time.time() < view["issues_due"]):
             return
-        view["fetching"], roots = True, dict(view.get("roots", {}))
+        view["fetching"], sessions = True, list(view["all"])
 
         def work():
             try:
-                view["issues"] = refresh_issues(roots, view["issues"])
-                view["teams"] = team_roots(roots)
+                view["repos"] = repos = known_repos(sessions)
+                view["issues"] = refresh_issues(repos, view["issues"])
+                view["teams"] = team_roots(repos)
                 if force:
                     errors = [s["error"] for s in view["issues"]["sources"].values() if s.get("error")]
                     view["msg"] = "Issues: " + errors[0] if errors else "Issues refreshed."
@@ -838,7 +839,8 @@ def tui():
     def pick_repo(issue, here=False, for_team=False):
         """The repo picker: for a Linear team's first issue, remembered for the team; on p, for this issue only."""
         seen = list(dict.fromkeys(s["project"] for s in view["all"]))
-        choices = sorted(view.get("roots", {}).items(), key=lambda pr: seen.index(pr[0]) if pr[0] in seen else len(seen))
+        repos = view.get("repos") or view.get("roots", {})
+        choices = sorted(repos.items(), key=lambda pr: seen.index(pr[0]) if pr[0] in seen else len(seen))
         if not choices:
             view["msg"] = "walle knows no repo yet; start a session in one first."
             return

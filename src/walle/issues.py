@@ -12,7 +12,8 @@ import urllib.request
 from pathlib import Path
 
 from .common import HOME, iso_ms
-from .worktrees import MINOR_WORDS
+from .sessions import claude_folders, project_roots
+from .worktrees import MINOR_WORDS, repo_root
 
 CACHE = HOME / ".cache" / "walle" / "issues.json"
 LINEAR_KEY = "walle-linear"  # keychain item (service) holding a Linear personal API key
@@ -23,17 +24,29 @@ LINEAR_QUERY = """{ viewer { assignedIssues(first: 100, filter: {cycle: {isActiv
   labels { nodes { name } } team { key } cycle { number endsAt } } } } }"""
 STAGES = {"started": 0, "unstarted": 1, "backlog": 2, "triage": 3}
 GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
+GITHUB_PAGES = 5
+NEXT_PAGE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
 
 class SourceError(Exception):
     pass
 
 
-def http_json(url, headers, body=None):
+def http_json(url, headers, body=None, pages=1):
+    """The JSON answer; for a list, up to `pages` pages of it, following the next URL in the Link header."""
     data = json.dumps(body).encode() if body is not None else None
     headers = {"User-Agent": "walle", **headers, **({"Content-Type": "application/json"} if data else {})}
-    with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=TIMEOUT) as r:
-        return json.loads(r.read())
+    items = []
+    for _ in range(pages):
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=TIMEOUT) as r:
+            got, link = json.loads(r.read()), NEXT_PAGE.search(r.headers.get("Link") or "")
+        if pages == 1 or not isinstance(got, list):
+            return got
+        items += got
+        if not link:
+            break
+        url = link.group(1)
+    return items
 
 
 def plain(text):
@@ -92,6 +105,17 @@ def remember_team(team, root):
     run(["git", "-C", root, "config", "--add", "walle.linearTeam", team])
 
 
+def known_repos(sessions):
+    """project -> main checkout of every repo walle knows: those of the sessions, from a subfolder too, and those of the
+    folders Claude has run in, so a repo stays known after its transcripts are deleted."""
+    repos = project_roots(sessions)
+    for folder in dict.fromkeys([s["cwd"] for s in sessions if s.get("cwd")] + claude_folders()):
+        root = repo_root(folder)
+        if root and root not in repos.values():
+            repos.setdefault(os.path.basename(root), root)
+    return repos
+
+
 # ---------- GitHub ----------
 
 def github_repo(root):
@@ -122,11 +146,12 @@ def github_issues(root):
     owner, name = repo
     refused = None
     for token in github_tokens(owner, name):
-        h = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+        h = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         try:
             login = http_json("https://api.github.com/user", h)["login"]
             mine = "" if login.lower() == owner.lower() else f"&assignee={login}"
-            found = http_json(f"https://api.github.com/repos/{owner}/{name}/issues?state=open&per_page=100{mine}", h)
+            found = http_json(f"https://api.github.com/repos/{owner}/{name}/issues?state=open&per_page=100{mine}", h,
+                              pages=GITHUB_PAGES)
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 404):
                 refused = e.code
