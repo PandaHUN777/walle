@@ -12,7 +12,7 @@
                              (created if needed); without a name or outside git, Claude right here
   walle clean NAME|PATH [--yes]
                              remove a worktree with its DerivedData and sessions (to the Trash);
-                             its branch goes too if merged or gone upstream
+                             its branch goes too if merged (also squashed) or its commits are on a remote
   walle sidebar              show or hide the list on the left of the current tmux window
   walle stop [--yes]         stop the workspace and every Claude and shell in it; the sessions stay resumable
   walle update               move walle's clone to the newest release

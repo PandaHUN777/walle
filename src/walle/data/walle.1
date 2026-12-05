@@ -146,8 +146,12 @@ only prepare the worktree
 .El
 .It Cm clean Ar name | path
 Remove a worktree: the folder, the Xcode DerivedData built from it, its Claude
-sessions (to the Trash), and its branch, but only if it's merged or gone from
-.Ql origin .
+sessions (to the Trash), and its branch, but only if its work is on
+.Ql origin :
+merged into the default branch (also squashed or rebased), or with every commit
+on a remote branch.
+A branch whose remote branch was deleted without a merge stays, since it may be
+the only copy of its commits.
 It shows what it will remove and asks first, unless
 .Fl -yes .
 It refuses while a session runs there or anything is uncommitted.

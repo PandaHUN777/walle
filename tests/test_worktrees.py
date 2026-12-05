@@ -269,11 +269,53 @@ def test_clean_keeps_an_unmerged_branch(repo):
     assert git(repo, "branch", "--list", "feature/ABC-8") != ""
 
 
-def test_clean_deletes_a_branch_gone_upstream(repo):
-    wt, _, _ = create_worktree(str(repo), "ABC-9")
-    wtp = repo / ".worktrees" / "ABC-9"
-    commit(wtp, "work.txt")
-    git(wtp, "push", "-q", "-u", "origin", "feature/ABC-9")
+def pushed_worktree(repo, name):
+    """A worktree with one commit, pushed to its own branch on origin."""
+    wt, _, _ = create_worktree(str(repo), name)
+    commit(repo / ".worktrees" / name, "work.txt")
+    git(wt, "push", "-q", "-u", "origin", f"feature/{name}")
+    return wt
+
+
+def test_clean_keeps_a_branch_gone_upstream_without_its_commits_on_a_remote(repo):
+    wt = pushed_worktree(repo, "ABC-9")
     git(repo, "push", "-q", "origin", "--delete", "feature/ABC-9")
     plan = cleanup_plan(wt, [])
-    assert plan["delete_branch"] and plan["summary"].endswith("branch deleted (gone upstream)?")
+    assert not plan["delete_branch"]
+    assert plan["summary"].endswith("branch kept (gone upstream, 1 commit(s) on no remote)?")
+    assert do_cleanup(plan) == "Removed ABC-9, branch feature/ABC-9 kept."
+    assert git(repo, "branch", "--list", "feature/ABC-9") != ""
+
+
+def test_clean_deletes_a_branch_gone_upstream_with_its_commits_on_another_remote_branch(repo):
+    wt = pushed_worktree(repo, "ABC-10")
+    git(repo, "push", "-q", "origin", "feature/ABC-10:feature/stack")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-10")
+    plan = cleanup_plan(wt, [])
+    assert plan["delete_branch"]
+    assert plan["summary"].endswith("branch deleted (gone upstream, its commits are on a remote branch)?")
+
+
+def test_clean_deletes_a_branch_squashed_into_the_default_branch(repo):
+    wt = pushed_worktree(repo, "ABC-11")
+    commit(repo, "other.txt")
+    git(repo, "merge", "-q", "--squash", "feature/ABC-11")
+    git(repo, "commit", "-qm", "squash")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-11")
+    plan = cleanup_plan(wt, [])
+    assert plan["delete_branch"] and plan["summary"].endswith("branch deleted (squashed or rebased into origin/main)?")
+    do_cleanup(plan)
+    assert git(repo, "branch", "--list", "feature/ABC-11") == ""
+
+
+def test_clean_keeps_a_squashed_branch_with_a_commit_made_after(repo):
+    wt = pushed_worktree(repo, "ABC-12")
+    git(repo, "merge", "-q", "--squash", "feature/ABC-12")
+    git(repo, "commit", "-qm", "squash")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-12")
+    commit(repo / ".worktrees" / "ABC-12", "more.txt")
+    plan = cleanup_plan(wt, [])
+    assert not plan["delete_branch"]
+    assert plan["summary"].endswith("branch kept (gone upstream, 2 commit(s) on no remote)?")

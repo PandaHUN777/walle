@@ -310,17 +310,25 @@ def create_worktree(root, text, kind=None, branch=None):
     return folder, label, notes
 
 
-def branch_merged(root, branch):
-    """Why `branch` can go ("merged into origin/develop", "gone upstream"), or None to keep it."""
-    if not branch:
-        return None
-    track = git(root, "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}").stdout.strip()
-    if track == "[gone]":
-        return "gone upstream"
+def branch_fate(root, branch):
+    """(delete, why) for `branch`: delete only when its work is on a remote, e.g. (True, "merged into origin/develop")."""
     default = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
     if default and git(root, "merge-base", "--is-ancestor", branch, default).returncode == 0:
-        return f"merged into {default}"
-    return None
+        return True, f"merged into {default}"
+    track = git(root, "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}").stdout.strip()
+    if track != "[gone]":
+        return False, "not merged"
+    # The remote branch is gone after a merge, but also after a PR closed unmerged: then this may be the only copy.
+    only_here = git(root, "rev-list", "--count", branch, "--not", "--remotes").stdout.strip()
+    if only_here == "0":
+        return True, "gone upstream, its commits are on a remote branch"
+    if default:
+        # Squash and rebase merges copy the commits; merging adds nothing once their changes are in.
+        r = git(root, "merge-tree", "--write-tree", default, branch)
+        tree = git(root, "rev-parse", f"{default}^{{tree}}").stdout.strip()
+        if r.returncode == 0 and r.stdout.split("\n", 1)[0] == tree:
+            return True, f"squashed or rebased into {default}"
+    return False, f"gone upstream, {only_here} commit(s) on no remote"
 
 
 def xcode_derived_data_in(wt):
@@ -373,7 +381,7 @@ def cleanup_plan(folder, sessions):
     branch = None if g["branch"].startswith("detached") else g["branch"]
     if branch and g["upstream"]:
         git(root, "fetch", "-q", "--prune", "origin", timeout=60)
-    why = branch_merged(root, branch)
+    delete, why = branch_fate(root, branch) if branch else (False, None)
     caches = xcode_derived_data_in(wt)
     container = xcode_container(wt)
     for own in ([xcode_folder(container)] if container else []) + [walle_derived_data(root, name)]:
@@ -385,8 +393,8 @@ def cleanup_plan(folder, sessions):
     if mine:
         parts.append(f"{len(mine)} session(s) to the Trash")
     if branch:
-        parts.append(f"branch deleted ({why})" if why else "branch kept (not merged)")
-    return {"root": root, "wt": wt, "name": name, "branch": branch, "delete_branch": bool(why),
+        parts.append(f"branch {'deleted' if delete else 'kept'} ({why})")
+    return {"root": root, "wt": wt, "name": name, "branch": branch, "delete_branch": delete,
             "caches": caches, "sessions": mine, "summary": f"Remove {name}: " + ", ".join(parts) + "?"}
 
 
