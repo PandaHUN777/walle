@@ -60,6 +60,8 @@ HELP = [
     ("⑂", "a worktree named after the issue exists"),
     ("◐ ○ ◌", "started, to do, backlog; yellow, green review, blue testing, red blocked"),
     ("⇈ ↑ = ↓", "priority: urgent, high, medium, low"),
+    ("⑂ my-app", "the repo of the issue's worktree; green until it exists, ? until picked"),
+    ("◷ 4d ago", "the issue's last update"),
     ("✓ 2m  ✕ 2m", "a heading's issues checked 2 minutes ago; ✕ the check since then failed"),
     ("", ""),
     ("✻", "working"),
@@ -365,8 +367,8 @@ def tui():
         return text[:room - 1] + "…"
 
     def issue_details(cur, C, spread):
-        """Below the Issues tab: an issue's status, priority, age and where its work goes; when a heading was checked."""
-        gap = ("  ", C["rule"], True)
+        """Below the Issues tab: a line each for an issue's status and priority, its repo, its last update; when a
+        heading was checked."""
         if cur["row"] == "heading":
             error = [(cur["error"], C["error"], False)] if cur.get("error") else []
             if view["fetching"]:
@@ -377,15 +379,14 @@ def tui():
                 when = []
             return spread(error, when) if error or when else []
         icon, role = status_look(cur)
-        lead = [(f"{icon} ", C[role], False), (cur["status"], C["soft"], False)]
+        status = [(f"{icon} ", C[role]), (cur["status"], C["soft"])]
         if cur.get("priority") in PRIORITIES:
             icon, word, role = PRIORITIES[cur["priority"]]
-            lead += [gap, (f"{icon} {word}", C[role], False)]
+            status += [("  ", C["rule"]), (f"{icon} {word}", C[role])]
         root, (folder, _) = issue_root(cur), issue_session(cur)
-        # ⑂ and the repo its worktree goes in: green until it exists; ? when ⏎ will ask.
-        where = [("⑂ ", C["tag"] if folder else C["success"], False), (os.path.basename(root) if root else "?", C["text"], False)]
-        when = [gap, (ago(cur["updated"]), C["muted"], False)] if cur.get("updated") else []
-        return spread(lead, where + when)
+        # The repo its worktree goes in: green until it exists; ? when ⏎ will ask.
+        where = [("⑂ ", C["tag"] if folder else C["success"]), (os.path.basename(root) if root else "?", C["text"])]
+        return [status, where] + ([[("◷ ", C["muted"]), (ago(cur["updated"]), C["muted"])]] if cur.get("updated") else [])
 
     def draw(real, items):
         real.erase()
